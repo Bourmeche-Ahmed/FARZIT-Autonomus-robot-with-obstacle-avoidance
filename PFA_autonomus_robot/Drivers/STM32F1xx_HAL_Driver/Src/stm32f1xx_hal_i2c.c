@@ -7431,6 +7431,7 @@ static HAL_StatusTypeDef I2C_WaitOnTXEFlagUntilTimeout(I2C_HandleTypeDef *hi2c, 
           hi2c->PreviousState       = I2C_STATE_NONE;
           hi2c->State               = HAL_I2C_STATE_READY;
           hi2c->Mode                = HAL_I2C_MODE_NONE;
+
           hi2c->ErrorCode           |= HAL_I2C_ERROR_TIMEOUT;
 
           /* Process Unlocked */

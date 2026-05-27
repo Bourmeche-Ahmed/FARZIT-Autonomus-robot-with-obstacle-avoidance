@@ -2,7 +2,7 @@
 /**
   ******************************************************************************
   * @file           : main.c
-  * @brief          : VFH+ Obstacle Avoidance — STM32 HAL
+    * @brief          : Path Corridor Obstacle Avoidance — STM32 HAL
   *
   *  Hardware:
   *    - Single VL53L0X ToF (front-facing, robot must rotate to scan)
@@ -45,13 +45,6 @@ static float last_pwm_B       = 0.0f;
 /* Jack pin debug */
 volatile GPIO_PinState jack_pin_state = GPIO_PIN_RESET;
 
-/* ── VFH+ Valley descriptor ── */
-typedef struct {
-    uint8_t sector_start;   /* first open sector index (0-based) */
-    uint8_t sector_end;     /* last  open sector index (0-based) */
-    float   center_deg;     /* world-frame center heading          */
-    float   width_deg;      /* angular width of valley             */
-} VFH_Valley_t;
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
@@ -79,7 +72,7 @@ typedef struct {
 
 #define PWM_SLEW_STEP        5.0f
 #define DECEL_ZONE_MM        150.0f
-#define DECEL_PWM_FACTOR     0.75f
+#define DECEL_PWM_FACTOR     0.85f
 
 /* ─────────────────────────────────────────────────────────────
  *  PWM LIMITS
@@ -109,16 +102,22 @@ typedef struct {
 /* ─────────────────────────────────────────────────────────────
  *  TURNING CALIBRATION
  * ───────────────────────────────────────────────────────────── */
-#define WHEELBASE_MM         79.0f
+#define WHEELBASE_MM         77.7f
 #define TURN_TOLERANCE_DEG   0.1f
 #define TURN_SPEED_SCALE     0.40f
 #define TURN_SLEW_STEP       (PWM_SLEW_STEP * 0.175f)
 #define PWM_MIN_MOVE_TURN    150.0f
 
+
 /* ─────────────────────────────────────────────────────────────
  *  TEST MODE
  * ───────────────────────────────────────────────────────────── */
 #define RUN_TURN_360_CALIBRATION  0
+
+/* ─────────────────────────────────────────────────────────────
+ *  DEBUG TRACE
+ * ───────────────────────────────────────────────────────────── */
+#define DEBUG_TRACE 1
 
 /* ─────────────────────────────────────────────────────────────
  *  ABSOLUTE MAP INITIAL POSE
@@ -130,45 +129,37 @@ typedef struct {
 /* ─────────────────────────────────────────────────────────────
  *  SCAN STORAGE
  * ───────────────────────────────────────────────────────────── */
-#define SCAN_MAX_POINTS      200
+#define SCAN_MAX_POINTS      500
 
 /* ─────────────────────────────────────────────────────────────
- *  VFH+ PARAMETERS
+ *  PATH CORRIDOR PARAMETERS
  * ───────────────────────────────────────────────────────────── */
-#define VFH_SECTOR_COUNT      72               /* 360° / 5° per sector          */
-#define VFH_SECTOR_WIDTH_DEG  5.0f
-#define VFH_ROBOT_RADIUS_MM   55.0f            /* 50 mm half-width + 5 mm margin */
-#define VFH_SAFETY_DIST_MM    400.0f           /* beyond this → density = 0      */
-#define VFH_MIN_VALLEY_DEG    25.0f            /* minimum open arc to be a valley */
-#define VFH_SECTOR_THRESHOLD  5.0f             /* binary threshold after smoothing */
-#define VFH_GOAL_WEIGHT       0.7f             /* goal-bearing weight in scoring  */
-#define VFH_WIDTH_WEIGHT      0.2f             /* valley-width weight             */
-#define VFH_DIST_WEIGHT       0.1f             /* obstacle-distance weight        */
-#define VFH_SMOOTHING_FACTOR  2                /* ±sectors for moving average     */
-#define VFH_MAX_VALLEYS       20
+#define ROBOT_HALF_WIDTH_MM     50.0f
+#define OBSTACLE_HALF_WIDTH_MM  50.0f
+#define CORRIDOR_HALF_MM        120.0f
+#define SIDE_CLEARANCE_MM       100.0f
+#define CLEARANCE_AFTER_MM    40.0f
+#define APPROACH_BACK_MM        80.0f
+#define PATH_SAFETY_DIST_MM    500.0f
+#define PATH_MIN_PROJ_MM      30.0f
 
 /* ─────────────────────────────────────────────────────────────
  *  NAVIGATION PARAMETERS
  * ───────────────────────────────────────────────────────────── */
-#define PF_GOAL_TOL_MM        30.0f
-#define PATH_SAFE_MARGIN      130.0f
-#define PATH_CORRIDOR_MM      60.0f            /* robot width + buffer            */
-#define OBSTACLE_DETECT_MM    180.0f           /* ToF inline emergency stop       */
-#define PATH_MIN_PROJ_MM      30.0f
+#define PF_GOAL_TOL_MM          30.0f
+#define BEARING_FILTER_DEG      25.0f
+#define OBSTACLE_DETECT_MM    200.0f           /* ToF inline emergency stop       */
 
 /* ─────────────────────────────────────────────────────────────
  *  GOAL DEFINITION — edit these to change the target pose
  * ───────────────────────────────────────────────────────────── */
-#define TARGET_GOAL_X_MM      700.0f
-#define TARGET_GOAL_Y_MM      0.0f
+#define TARGET_GOAL_X_MM      500.0f
+#define TARGET_GOAL_Y_MM      300.0f
 #define TARGET_GOAL_HDG_DEG   0.0f
 
 /* ─────────────────────────────────────────────────────────────
  *  GoTo flags
  * ───────────────────────────────────────────────────────────── */
-#define GOTO_NO_FINAL_TURN    0
-#define GOTO_FINAL_TURN       1
-
 /* USER CODE END PD */
 
 /* Private variables ---------------------------------------------------------*/
@@ -192,19 +183,16 @@ static float     current_heading_deg = INIT_THETA_DEG;
 /* ── ToF + status flags ── */
 volatile uint16_t tof_distance_mm = 0;
 volatile uint16_t scan_count      = 0;
+/* Last raw ToF values (for debugger / live expressions) */
+volatile uint8_t  tof_last_status = 0;
+volatile uint16_t tof_last_mm     = 0;
 
 /* ── Scan storage ── */
 uint16_t scan_distances[SCAN_MAX_POINTS];
 float    scan_angles[SCAN_MAX_POINTS];
 
-/* ── VFH+ histogram arrays ── */
-float         vfh_raw_hist[VFH_SECTOR_COUNT];      /* raw polar density        */
-float         vfh_smooth_hist[VFH_SECTOR_COUNT];   /* smoothed density         */
-uint8_t       vfh_binary[VFH_SECTOR_COUNT];        /* 1 = blocked, 0 = open    */
-VFH_Valley_t  vfh_valleys[VFH_MAX_VALLEYS];
-uint8_t       vfh_valley_count = 0;
-float         vfh_prev_heading = -999.0f;           /* hysteresis reference     */
 volatile float last_turn_exec_deg = 0.0f;
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -217,35 +205,33 @@ static void MX_USART2_Init(void);
 static void MX_I2C2_Init(void);
 
 /* USER CODE BEGIN PFP */
-/* Core motion */
 void    Turn_Degrees(float degrees);
-void    GoTo(float target_x, float target_y, float target_theta_deg, uint8_t do_final_turn);
-
-/* VFH+ pipeline */
-void    VFH_ScanSector(float target_heading_deg);
-void    VFH_BuildHistogramFromScan(void);
-void    VFH_SmoothHistogram(void);
-void    VFH_FindValleys(void);
-float   VFH_SelectHeading(float goal_bearing);
-uint8_t VFH_ScanAndPlan(float goal_x, float goal_y, float *best_heading);
-void    NavigateVFH(float goal_x, float goal_y, float goal_theta_deg);
-
-/* Helpers */
+void    GoTo(float target_x, float target_y,
+             float target_theta_deg);
+uint8_t Path_ComputeWaypoint(float goal_x, float goal_y,
+                             float *wp_x, float *wp_y);
+void    NavigatePath(float goal_x, float goal_y,
+                     float goal_theta_deg);
 static float    ClampFloat(float value, float min_val, float max_val);
 static float    NormalizeAngleDeg(float angle_deg);
 static float    SlewLimit(float target, float previous, float max_step);
-static void     PID_Init(PID_t *pid, float kp, float ki, float kd, float out_min, float out_max);
+static void     PID_Init(PID_t *pid, float kp, float ki, float kd,
+                         float out_min, float out_max);
 static void     PID_Reset(PID_t *pid);
-static float    PID_Update(PID_t *pid, float setpoint, float measured, float dt);
-static void     Encoder_Update(TIM_HandleTypeDef *htim, int16_t *prev_raw, volatile int32_t *total);
-static float    CalibrateEncoderCount(int32_t raw, float sign, float scale);
-static uint16_t ToF_MedianRead3(void);
-static uint16_t VFH_ReadToFOnce(void);
-static void     VFH_ClearScanBuffers(void);
-static void     VFH_StoreScanPoint(uint16_t distance_mm, float heading_deg);
-static void     Turn_Degrees_WithScan(float degrees, uint32_t sample_period_ms);
-static void     VFH_ContinuousFullSweep(void);
-static float    CheckPathObstacle(float target_x, float target_y);
+static float    PID_Update(PID_t *pid, float setpoint,
+                           float measured, float dt);
+static void     Encoder_Update(TIM_HandleTypeDef *htim,
+                               int16_t *prev_raw,
+                               volatile int32_t *total);
+static float    CalibrateEncoderCount(int32_t raw, float sign,
+                                      float scale);
+static uint16_t ToF_ReadOnce(void);
+static void     Scan_Clear(void);
+static void     Scan_Store(uint16_t distance_mm,
+                           float heading_deg,
+                           float robot_x, float robot_y);
+static void     Scan_FullSweep(float degrees,
+                               uint32_t sample_period_ms);
 /* USER CODE END PFP */
 
 /* USER CODE BEGIN 0 */
@@ -361,30 +347,21 @@ static float CalibrateEncoderCount(int32_t raw_count, float sign, float scale)
 }
 
 /* ── Take 3 ToF readings and return median ───────────────── */
-static uint16_t ToF_MedianRead3(void)
-{
-    uint16_t r[3];
-    for (uint8_t i = 0; i < 3; i++) {
-        Dev->I2cDevAddr = 0x52;
-        VL53L0X_PerformSingleRangingMeasurement(Dev, &RangingData);
-        // In ToF_MedianRead3:
-        r[i] = (RangingData.RangeStatus == 0) ? RangingData.RangeMilliMeter : 8190;
-        HAL_Delay(35);
-    }
-    uint16_t a = r[0], b = r[1], c = r[2];
-    if      ((a <= b && b <= c) || (c <= b && b <= a)) return b;
-    else if ((b <= a && a <= c) || (c <= a && a <= b)) return a;
-    else                                                return c;
-}
-
-static uint16_t VFH_ReadToFOnce(void)
+/*
+ * ToF readers returning 0 on error and leaving RangingData available
+ * so callers can log RangeStatus when needed. Returning 0 leaves
+ * distinction between 'no reading' and 'far object' to higher-level code.
+ */
+static uint16_t ToF_ReadOnce(void)
 {
     Dev->I2cDevAddr = 0x52;
     VL53L0X_PerformSingleRangingMeasurement(Dev, &RangingData);
-    return (RangingData.RangeStatus == 0) ? RangingData.RangeMilliMeter : 8190;
+    tof_last_status = (uint8_t)RangingData.RangeStatus;
+    tof_last_mm     = RangingData.RangeMilliMeter;
+    return (RangingData.RangeStatus == 0) ? RangingData.RangeMilliMeter : 0;
 }
 
-static void VFH_ClearScanBuffers(void)
+static void Scan_Clear(void)
 {
     scan_count = 0;
     for (uint16_t i = 0; i < SCAN_MAX_POINTS; i++) {
@@ -393,16 +370,32 @@ static void VFH_ClearScanBuffers(void)
     }
 }
 
-static void VFH_StoreScanPoint(uint16_t distance_mm, float heading_deg)
+static void Scan_Store(uint16_t distance_mm, float heading_deg,
+                       float robot_x, float robot_y)
 {
-    if (distance_mm >= 20 && distance_mm < 2000 && scan_count < SCAN_MAX_POINTS) {
+    if ((uint16_t)scan_count >= (uint16_t)SCAN_MAX_POINTS) return;
+
+    if (distance_mm >= 20 && distance_mm < 2000) {
+    float angle_rad = heading_deg * ((float)M_PI / 180.0f);
+    float wx = robot_x + (float)distance_mm * cosf(angle_rad);
+    float wy = robot_y + (float)distance_mm * sinf(angle_rad);
+#if DEBUG_TRACE
+        printf("[SCAN] #%u angle=%.1f dist=%u rx=%.1f ry=%.1f wx=%.1f wy=%.1f\r\n",
+           (unsigned)scan_count, heading_deg, (unsigned)distance_mm,
+           robot_x, robot_y, wx, wy);
+#endif
         scan_distances[scan_count] = distance_mm;
         scan_angles[scan_count]    = heading_deg;
         scan_count++;
+    } else {
+#if DEBUG_TRACE
+        printf("[SCAN] #%u angle=%.1f deg dist=INVALID(%u)\r\n",
+               (unsigned)scan_count, heading_deg, (unsigned)distance_mm);
+#endif
     }
 }
 
-static void Turn_Degrees_WithScan(float degrees, uint32_t sample_period_ms)
+static void Scan_FullSweep(float degrees, uint32_t sample_period_ms)
 {
     if (degrees == 0.0f) return;
     if (sample_period_ms == 0u) sample_period_ms = 33u;
@@ -445,9 +438,13 @@ static void Turn_Degrees_WithScan(float degrees, uint32_t sample_period_ms)
     int16_t prev_raw_B   = (int16_t)__HAL_TIM_GET_COUNTER(&htim4);
     float   last_count_A = 0.0f;
     float   last_count_B = 0.0f;
+    float sweep_robot_x = current_x_mm;
+    float sweep_robot_y = current_y_mm;
+    float prev_sweep_deg = 0.0f;
 
     /* Capture the starting direction before motion begins. */
-    VFH_StoreScanPoint(VFH_ReadToFOnce(), start_heading_deg);
+    Scan_Store(ToF_ReadOnce(), start_heading_deg,
+               sweep_robot_x, sweep_robot_y);
 
     /* Kick-start pulse */
     __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, PWM_MIN_MOVE_TURN + 100);
@@ -469,21 +466,56 @@ static void Turn_Degrees_WithScan(float degrees, uint32_t sample_period_ms)
 
         float sweep_deg = avg_ticks * MM_PER_TICK / ((float)M_PI * WHEELBASE_MM) * 360.0f;
 
-        if ((now_ms >= next_sample_ms) && (scan_count < SCAN_MAX_POINTS)) {
+        /* Update robot position estimate for the arc travelled since
+         * the last loop iteration. For a pure in-place rotation the
+         * translation is nearly zero, but we track it correctly for
+         * any case where the wheels are not perfectly balanced.        */
+        float delta_sweep_deg = sweep_deg - prev_sweep_deg;
+        prev_sweep_deg = sweep_deg;
+        {
+            /* arc length each wheel travelled this iteration */
+            float arc_each_mm = fabsf(delta_sweep_deg) / 360.0f
+                                * (float)M_PI * WHEELBASE_MM;
+            /* for a differential turn: robot centre moves very little,
+             * but heading changes. Update heading first, then integrate
+             * a tiny forward displacement (ideally zero for pure spin). */
+            float mid_heading_rad = NormalizeAngleDeg(
+                start_heading_deg + (degrees > 0.0f ? sweep_deg : -sweep_deg)
+                - delta_sweep_deg * 0.5f) * ((float)M_PI / 180.0f);
+            /* net forward displacement of robot centre during this arc step
+             * is (right_arc - left_arc)/2 — for a balanced spin this is 0 */
+            float fwd_mm = 0.0f;   /* pure rotation assumption; replace with
+                                       ((enc_B_delta - enc_A_delta)/2)*MM_PER_TICK
+                                       if you want full odometry here           */
+            sweep_robot_x += fwd_mm * cosf(mid_heading_rad);
+            sweep_robot_y += fwd_mm * sinf(mid_heading_rad);
+            (void)arc_each_mm;
+        }
+
+        if ((now_ms >= next_sample_ms) && ((uint16_t)scan_count < (uint16_t)SCAN_MAX_POINTS)) {
             float sample_heading = NormalizeAngleDeg(start_heading_deg +
                                                      (degrees > 0.0f ? sweep_deg : -sweep_deg));
-            VFH_StoreScanPoint(VFH_ReadToFOnce(), sample_heading);
+            Scan_Store(RangingData.RangeMilliMeter, sample_heading,
+                       sweep_robot_x, sweep_robot_y);
             next_sample_ms = now_ms + sample_period_ms;
         }
 
-        if (avg_ticks >= arc_ticks || sweep_deg >= abs_degrees || scan_count >= SCAN_MAX_POINTS) {
+        if (avg_ticks >= arc_ticks
+            || sweep_deg >= abs_degrees
+            || (uint16_t)scan_count >= (uint16_t)SCAN_MAX_POINTS) {
             __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 0);
             __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 0);
 
             float exec_deg = (avg_ticks * MM_PER_TICK) / ((float)M_PI * WHEELBASE_MM) * 360.0f;
             if (degrees < 0.0f) exec_deg = -exec_deg;
             last_turn_exec_deg = exec_deg;
-            current_heading_deg = NormalizeAngleDeg(start_heading_deg + exec_deg);
+            if (fabsf(abs_degrees - 360.0f) <= 1.0f) {
+                current_heading_deg = NormalizeAngleDeg(start_heading_deg);
+            } else {
+                current_heading_deg = NormalizeAngleDeg(start_heading_deg + exec_deg);
+            }
+            current_x_mm = sweep_robot_x;
+            current_y_mm = sweep_robot_y;
             break;
         }
 
@@ -534,57 +566,102 @@ static void Turn_Degrees_WithScan(float degrees, uint32_t sample_period_ms)
     HAL_GPIO_WritePin(MB_Dir2_GPIO_Port, MB_Dir2_Pin, GPIO_PIN_SET);
 }
 
-static void VFH_ContinuousFullSweep(void)
-{
-    VFH_ClearScanBuffers();
-    Turn_Degrees_WithScan(360.0f, 33u);
-}
-
 /* ══════════════════════════════════════════════════════════════
- *  CheckPathObstacle
- *
- *  Checks scan_distances/scan_angles for obstacles in the
- *  corridor between current position and (target_x, target_y).
- *  Returns safe travel distance (full_dist if clear).
+ *  Path_ComputeWaypoint
  * ══════════════════════════════════════════════════════════════ */
-static float CheckPathObstacle(float target_x, float target_y)
+uint8_t Path_ComputeWaypoint(float goal_x, float goal_y, float *wp_x, float *wp_y)
 {
-    float dx        = target_x - current_x_mm;
-    float dy        = target_y - current_y_mm;
-    float full_dist = sqrtf(dx * dx + dy * dy);
-    if (full_dist < 1.0f) return full_dist;
+    float dx       = goal_x - current_x_mm;
+    float dy       = goal_y - current_y_mm;
+    float path_len = sqrtf(dx * dx + dy * dy);
 
-    float ux = dx / full_dist;
-    float uy = dy / full_dist;
+    if (path_len <= 1.0f) {
+        *wp_x = goal_x;
+        *wp_y = goal_y;
+        return 1;
+    }
 
-    float   closest = full_dist;
-    uint8_t found   = 0;
+    float ux = dx / path_len;
+    float uy = dy / path_len;
+    float px = -uy;
+    float py =  ux;
 
-    for (uint16_t i = 0; i < scan_count; i++)
-    {
-        /* Convert polar scan point to absolute cartesian */
-        float ang_rad = scan_angles[i] * ((float)M_PI / 180.0f);
-        float obs_x   = current_x_mm + (float)scan_distances[i] * cosf(ang_rad);
-        float obs_y   = current_y_mm + (float)scan_distances[i] * sinf(ang_rad);
+    float goal_bearing_deg = atan2f(dy, dx) * (180.0f / (float)M_PI);
 
-        float ox   = obs_x - current_x_mm;
-        float oy   = obs_y - current_y_mm;
-        float proj = ox * ux + oy * uy;
+    float   closest_proj = path_len;
+    float   farthest_proj = 0.0f;
+    uint8_t found        = 0;
+    uint16_t left_hits   = 0;
+    uint16_t right_hits  = 0;
 
-        if (proj < PATH_MIN_PROJ_MM || proj > full_dist) continue;
+    for (uint16_t i = 0; i < (uint16_t)scan_count; i++) {
 
-        float perp = fabsf(ox * uy - oy * ux);
-        if (perp < PATH_CORRIDOR_MM && proj < closest) {
-            closest = proj;
-            found   = 1;
+        if (scan_distances[i] == 0
+            || (float)scan_distances[i] >= PATH_SAFETY_DIST_MM) {
+            continue;
         }
+
+        float bearing_diff = NormalizeAngleDeg(scan_angles[i] - goal_bearing_deg);
+        if (fabsf(bearing_diff) > BEARING_FILTER_DEG) continue;
+
+        float angle_rad = scan_angles[i] * ((float)M_PI / 180.0f);
+        float ox = current_x_mm + (float)scan_distances[i] * cosf(angle_rad);
+        float oy = current_y_mm + (float)scan_distances[i] * sinf(angle_rad);
+
+        float rel_x = ox - current_x_mm;
+        float rel_y = oy - current_y_mm;
+
+        float proj = rel_x * ux + rel_y * uy;
+        float perp = rel_x * px + rel_y * py;
+
+        if (proj < PATH_MIN_PROJ_MM) continue;
+        if (fabsf(perp) >= CORRIDOR_HALF_MM) continue;
+
+        if (!found || proj < closest_proj) {
+            closest_proj = proj;
+        }
+
+        if (!found || proj > farthest_proj) {
+            farthest_proj = proj;
+        }
+
+        found = 1;
+
+        if (perp >= 0.0f) left_hits++;
+        else              right_hits++;
     }
 
-    if (found) {
-        float safe = closest - PATH_SAFE_MARGIN;
-        return (safe < 0.0f) ? 0.0f : safe;
+    if (!found) {
+        *wp_x = goal_x;
+        *wp_y = goal_y;
+#if DEBUG_TRACE
+        printf("[WP] CLEAR to goal (%.1f mm)\r\n", path_len);
+#endif
+        return 1;
     }
-    return full_dist;
+
+    float wp_proj = farthest_proj + ROBOT_HALF_WIDTH_MM + CLEARANCE_AFTER_MM;
+
+    float lateral = ROBOT_HALF_WIDTH_MM + OBSTACLE_HALF_WIDTH_MM
+                  + SIDE_CLEARANCE_MM + CLEARANCE_AFTER_MM * 0.5f;
+    float side_sign = (left_hits <= right_hits) ? 1.0f : -1.0f;
+
+    *wp_x = current_x_mm + wp_proj * ux + side_sign * lateral * px;
+    *wp_y = current_y_mm + wp_proj * uy + side_sign * lateral * py;
+
+    if (*wp_x < 0.0f)    *wp_x = 0.0f;
+    if (*wp_x > 3000.0f) *wp_x = 3000.0f;
+    if (*wp_y < 0.0f)    *wp_y = 0.0f;
+    if (*wp_y > 2000.0f) *wp_y = 2000.0f;
+
+#if DEBUG_TRACE
+        printf("[WP] BLOCKED closest=%.1f farthest=%.1f wp_proj=%.1f lateral=%.1f side=%s wp=(%.1f,%.1f)\r\n",
+            closest_proj, farthest_proj, wp_proj, lateral,
+           (side_sign > 0.0f) ? "LEFT" : "RIGHT",
+           *wp_x, *wp_y);
+#endif
+
+    return 0;
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -712,7 +789,7 @@ void Turn_Degrees(float degrees)
  *  Inline ToF emergency stop with 3-reading debounce.
  *  Updates current_x_mm / current_y_mm from encoder odometry.
  * ══════════════════════════════════════════════════════════════ */
-void GoTo(float target_x, float target_y, float target_theta_deg, uint8_t do_final_turn)
+void GoTo(float target_x, float target_y, float target_theta_deg)
 {
     float dx       = target_x - current_x_mm;
     float dy       = target_y - current_y_mm;
@@ -753,17 +830,36 @@ void GoTo(float target_x, float target_y, float target_theta_deg, uint8_t do_fin
         /* ── Inline ToF emergency stop (3-reading debounce) ── */
         Dev->I2cDevAddr = 0x52;
         VL53L0X_PerformSingleRangingMeasurement(Dev, &RangingData);
-        tof_distance_mm = RangingData.RangeMilliMeter;
-
-        if (tof_distance_mm > 20 && tof_distance_mm < OBSTACLE_DETECT_MM) {
-            tof_debounce++;
+        /* publish raw reading for debugger */
+        tof_last_status = (uint8_t)RangingData.RangeStatus;
+        tof_last_mm     = RangingData.RangeMilliMeter;
+        /* If RangeStatus != 0, treat as invalid reading (don't count toward debounce)
+         * but print when debugging so we can see sensor health in logs.
+         */
+        if (RangingData.RangeStatus == 0) {
+            tof_distance_mm = RangingData.RangeMilliMeter;
+            if (tof_distance_mm > 20 && tof_distance_mm < OBSTACLE_DETECT_MM) {
+                tof_debounce++;
+            } else {
+                tof_debounce = 0;
+            }
+#if DEBUG_TRACE
+            printf("[GOTO] tof mm=%u status=0\r\n", (unsigned)tof_distance_mm);
+#endif
         } else {
+#if DEBUG_TRACE
+            printf("[GOTO] tof INVALID status=%u mm=%u\r\n",
+                   (unsigned)RangingData.RangeStatus, (unsigned)RangingData.RangeMilliMeter);
+#endif
             tof_debounce = 0;
         }
 
-        if (tof_debounce >= 3)
+        if (tof_debounce >= 2)
         {
             tof_debounce = 0;
+#if DEBUG_TRACE
+            printf("[GOTO] obstacle stop at %u mm\r\n", (unsigned)tof_distance_mm);
+#endif
             __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 0);
             __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 0);
 
@@ -861,407 +957,159 @@ void GoTo(float target_x, float target_y, float target_theta_deg, uint8_t do_fin
         current_y_mm = target_y;
     }
 
-    /* Final heading alignment */
-    float dist_err = sqrtf((target_x - current_x_mm) * (target_x - current_x_mm) +
-                           (target_y - current_y_mm) * (target_y - current_y_mm));
-    if (do_final_turn && dist_err <= STOP_TOLERANCE_MM * 2.0f) {
-        HAL_Delay(200);
-        float final_turn = NormalizeAngleDeg(target_theta_deg - current_heading_deg);
-        Turn_Degrees(final_turn);
-    }
 }
 
 /* ══════════════════════════════════════════════════════════════
- *  VFH_ScanSector
- *
- *  Turn to target_heading_deg (absolute world frame), settle,
- *  take 3 median-filtered ToF readings, store valid result.
+ *  NavigatePath
  * ══════════════════════════════════════════════════════════════ */
-void VFH_ScanSector(float target_heading_deg)
+void NavigatePath(float goal_x, float goal_y, float goal_theta_deg)
 {
-    float turn = NormalizeAngleDeg(target_heading_deg - current_heading_deg);
-    if (fabsf(turn) > 1.5f) {
-        Turn_Degrees(turn);
-        HAL_Delay(80);          /* settle time after turn */
-    }
+    (void)goal_theta_deg;   /* final heading not used */
 
-    uint16_t median = ToF_MedianRead3();
-
-    /* Accept readings in sensor's useful range */
-    if (median >= 20 && median < 2000 && scan_count < SCAN_MAX_POINTS) {
-        scan_distances[scan_count] = median;
-        scan_angles[scan_count]    = current_heading_deg; /* use actual post-turn heading */
-        scan_count++;
-    }
-}
-
-/* ══════════════════════════════════════════════════════════════
- *  VFH_BuildHistogramFromScan
- *
- *  Populates vfh_raw_hist[0..71] from scan_distances/angles.
- *
- *  Sector index k covers world-frame angles [k*5, (k+1)*5) °,
- *  remapped so that sector 0 = –180° and sector 71 = +175°.
- *
- *  Density formula:
- *    if dist < VFH_SAFETY_DIST_MM:
- *        density = ((SAFETY_DIST - dist)² / dist²) × certainty
- *    else density = 0
- *
- *  Each reading contributes to a ±1 sector neighbourhood to
- *  model robot width (angular footprint ≈ robot_radius / dist).
- * ══════════════════════════════════════════════════════════════ */
-void VFH_BuildHistogramFromScan(void)
-{
-    /* Zero histogram */
-    for (uint8_t k = 0; k < VFH_SECTOR_COUNT; k++)
-        vfh_raw_hist[k] = VFH_SECTOR_THRESHOLD + 1.0f;  // default: blocked
-
-    for (uint16_t i = 0; i < scan_count; i++)
+    for (uint8_t iteration = 0; iteration < 20; iteration++)
     {
-        float dist_mm = (float)scan_distances[i];
-
-        /* Only obstacles within safety distance contribute */
-        if (dist_mm >= VFH_SAFETY_DIST_MM) continue;
-
-        /* Basic density: obstacle at dist_mm raises histogram */
-        float num    = VFH_SAFETY_DIST_MM - dist_mm;
-        float density = (num * num) / (dist_mm * dist_mm + 1.0f); /* +1 avoids /0 */
-
-        /* World-frame angle → sector index
-         * Sectors 0..71 span –180° to +175° in 5° steps. */
-        float norm_angle = NormalizeAngleDeg(scan_angles[i]);     /* –180 .. +180 */
-        float shifted    = norm_angle + 180.0f;                   /*    0 .. 360  */
-        int16_t center_k = (int16_t)(shifted / VFH_SECTOR_WIDTH_DEG);
-        if (center_k >= VFH_SECTOR_COUNT) center_k = 0;
-
-        /* Angular footprint of robot at this range:
-         * beta = atan2(VFH_ROBOT_RADIUS_MM, dist_mm) in sectors */
-        float beta_deg     = atan2f(VFH_ROBOT_RADIUS_MM, dist_mm) * (180.0f / (float)M_PI);
-        int8_t spread      = (int8_t)(beta_deg / VFH_SECTOR_WIDTH_DEG) + 1;
-
-        /* Spread density across the footprint */
-        for (int8_t s = -spread; s <= spread; s++)
-        {
-            int16_t k = center_k + s;
-            /* Wrap sector index circularly */
-            if (k < 0)               k += VFH_SECTOR_COUNT;
-            if (k >= VFH_SECTOR_COUNT) k -= VFH_SECTOR_COUNT;
-
-            /* Weight by angular distance from centre of footprint */
-            float weight = 1.0f - (float)abs(s) / ((float)spread + 1.0f);
-            vfh_raw_hist[k] += density * weight;
-        }
-    }
-}
-
-/* ══════════════════════════════════════════════════════════════
- *  VFH_SmoothHistogram
- *
- *  Circular moving average over ±VFH_SMOOTHING_FACTOR sectors,
- *  then threshold to binary blocked/open.
- * ══════════════════════════════════════════════════════════════ */
-void VFH_SmoothHistogram(void)
-{
-    int8_t half = VFH_SMOOTHING_FACTOR;
-    int8_t full = 2 * half + 1;
-
-    for (uint8_t k = 0; k < VFH_SECTOR_COUNT; k++)
-    {
-        float sum = 0.0f;
-        for (int8_t s = -half; s <= half; s++)
-        {
-            int16_t idx = (int16_t)k + s;
-            if (idx < 0)                idx += VFH_SECTOR_COUNT;
-            if (idx >= VFH_SECTOR_COUNT) idx -= VFH_SECTOR_COUNT;
-            sum += vfh_raw_hist[idx];
-        }
-        vfh_smooth_hist[k] = sum / (float)full;
-    }
-
-    /* Binary classification */
-    for (uint8_t k = 0; k < VFH_SECTOR_COUNT; k++)
-        vfh_binary[k] = (vfh_smooth_hist[k] > VFH_SECTOR_THRESHOLD) ? 1u : 0u;
-}
-
-/* ══════════════════════════════════════════════════════════════
- *  VFH_FindValleys
- *
- *  Scans vfh_binary for consecutive open (0) sectors.
- *  Records valleys that are at least VFH_MIN_VALLEY_DEG wide.
- *  Stores world-frame center heading in each VFH_Valley_t.
- *
- *  The scan wraps around (sector 71 → sector 0) to catch
- *  valleys that straddle the ±180° boundary.
- * ══════════════════════════════════════════════════════════════ */
-void VFH_FindValleys(void)
-{
-    vfh_valley_count = 0;
-
-    /* Walk sectors 0..143 (double wrap to detect boundary valleys).
-     * Only store the valley if its end is in 0..71. */
-    uint8_t  in_valley    = 0;
-    uint8_t  val_start    = 0;
-    uint16_t val_len      = 0;
-    uint8_t first_val_start = 255;
-
-    for (uint16_t k = 0; k < (uint16_t)(VFH_SECTOR_COUNT * 2); k++)
-    {
-        uint8_t idx   = (uint8_t)(k % VFH_SECTOR_COUNT);
-        uint8_t open  = (vfh_binary[idx] == 0) ? 1u : 0u;
-
-        if (open && !in_valley) {
-            val_start  = idx;
-            if (first_val_start == 255) first_val_start = idx;
-               // If we're in the second pass and hit the start again, stop
-            if (k >= VFH_SECTOR_COUNT && idx == first_val_start) break;
-            val_len    = 1;
-            in_valley  = 1;
-        } else if (open && in_valley) {
-            val_len++;
-        } else if (!open && in_valley) {
-            /* Valley ended — check width */
-            float width_deg = (float)val_len * VFH_SECTOR_WIDTH_DEG;
-
-            if (width_deg >= VFH_MIN_VALLEY_DEG && vfh_valley_count < VFH_MAX_VALLEYS)
-            {
-                uint8_t val_end = (uint8_t)((k - 1) % VFH_SECTOR_COUNT);
-
-                /* Compute world-frame center heading.
-                 * Sector k covers angle: (k * 5) – 180 degrees. */
-                float start_deg  = (float)val_start  * VFH_SECTOR_WIDTH_DEG - 180.0f;
-                float end_deg    = (float)val_end    * VFH_SECTOR_WIDTH_DEG - 180.0f;
-                float center_deg = NormalizeAngleDeg((start_deg + end_deg) / 2.0f);
-
-                vfh_valleys[vfh_valley_count].sector_start = val_start;
-                vfh_valleys[vfh_valley_count].sector_end   = val_end;
-                vfh_valleys[vfh_valley_count].center_deg   = center_deg;
-                vfh_valleys[vfh_valley_count].width_deg    = width_deg;
-                vfh_valley_count++;
-            }
-            in_valley = 0;
-            val_len   = 0;
-        }
-
-        /* Stop after one full revolution to avoid duplicates */
-        if (k == VFH_SECTOR_COUNT && !in_valley) break;
-    }
-}
-
-/* ══════════════════════════════════════════════════════════════
- *  VFH_SelectHeading
- *
- *  Scores all detected valleys and returns the best world-frame
- *  heading. Scoring weights:
- *    – Goal deviation    : VFH_GOAL_WEIGHT  (0.7)
- *    – Valley width      : VFH_WIDTH_WEIGHT (0.2)  wider = safer
- *    – Obstacle distance : VFH_DIST_WEIGHT  (0.1)  farther = better
- *    – Hysteresis penalty: small cost for deviating from previous
- *
- *  Returns goal_bearing if no valleys exist.
- * ══════════════════════════════════════════════════════════════ */
-float VFH_SelectHeading(float goal_bearing)
-{
-    if (vfh_valley_count == 0) return goal_bearing;
-
-    float best_score   = -1e9f;
-    float best_heading = goal_bearing;
-
-    for (uint8_t v = 0; v < vfh_valley_count; v++)
-    {
-        float candidate;
-
-        /* For wide valleys, steer toward goal inside valley bounds;
-         * for narrow valleys, use valley center. */
-        if (vfh_valleys[v].width_deg > 40.0f) {
-            /* Clamp goal bearing to within valley edges */
-        	float v_start = ((float)vfh_valleys[v].sector_start + 0.5f) * VFH_SECTOR_WIDTH_DEG - 180.0f;
-        	float v_end   = ((float)vfh_valleys[v].sector_end   + 0.5f) * VFH_SECTOR_WIDTH_DEG - 180.0f;
-            float diff_to_start = NormalizeAngleDeg(goal_bearing - v_start);
-            float diff_to_end   = NormalizeAngleDeg(v_end - goal_bearing);
-
-            if (diff_to_start >= 0.0f && diff_to_end >= 0.0f) {
-                /* Goal is inside valley — drive straight to goal */
-                candidate = goal_bearing;
-            } else if (diff_to_start < 0.0f) {
-                candidate = v_start + VFH_SECTOR_WIDTH_DEG; /* snap to start edge */
-            } else {
-                candidate = v_end - VFH_SECTOR_WIDTH_DEG;   /* snap to end edge */
-            }
-        } else {
-            candidate = vfh_valleys[v].center_deg;
-        }
-
-        /* ── Scoring ── */
-
-        /* Goal deviation score: 1.0 when aligned, 0.0 at 180° off */
-        float goal_diff   = fabsf(NormalizeAngleDeg(candidate - goal_bearing));
-        float goal_score  = 1.0f - (goal_diff / 180.0f);
-
-        /* Width score: normalised 0..1 (saturates at 180°) */
-        float width_score = ClampFloat(vfh_valleys[v].width_deg / 180.0f, 0.0f, 1.0f);
-
-        /* Distance score: find mean smoothed density across valley (lower = farther) */
-        float mean_density = 0.0f;
-        for (uint8_t s = vfh_valleys[v].sector_start; s != vfh_valleys[v].sector_end;  )
-        {
-            mean_density += vfh_smooth_hist[s];
-            s = (uint8_t)((s + 1) % VFH_SECTOR_COUNT);
-        }
-        mean_density /= (float)(vfh_valleys[v].width_deg / VFH_SECTOR_WIDTH_DEG + 1.0f);
-        float dist_score = 1.0f - ClampFloat(mean_density / 20.0f, 0.0f, 1.0f);
-
-        /* Hysteresis: penalise large changes from previous heading */
-        float hysteresis_penalty = 0.0f;
-        if (vfh_prev_heading > -998.0f) {
-            float jump = fabsf(NormalizeAngleDeg(candidate - vfh_prev_heading));
-            hysteresis_penalty = (jump / 180.0f) * 0.15f;
-        }
-
-        float score = VFH_GOAL_WEIGHT  * goal_score
-                    + VFH_WIDTH_WEIGHT * width_score
-                    + VFH_DIST_WEIGHT  * dist_score
-                    - hysteresis_penalty;
-
-        if (score > best_score) {
-            best_score   = score;
-            best_heading = candidate;
-        }
-    }
-
-    vfh_prev_heading = best_heading;
-    return best_heading;
-}
-
-/* ══════════════════════════════════════════════════════════════
- *  VFH_ScanAndPlan
- *
- *  Single continuous 360° sweep:
- *    1. Rotate once around the robot
- *    2. Sample the ToF sensor every 5°
- *    3. Build + smooth histogram
- *    4. Find valleys + select best heading
- *    5. Check if path along selected heading is clear
- *
- *  *best_heading : world-frame heading selected by VFH+
- *  Returns 1 if path to GOAL is clear, 0 if re-routing needed.
- * ══════════════════════════════════════════════════════════════ */
-uint8_t VFH_ScanAndPlan(float goal_x, float goal_y, float *best_heading)
-{
-    float dx      = goal_x - current_x_mm;
-    float dy      = goal_y - current_y_mm;
-    float bearing = atan2f(dy, dx) * (180.0f / (float)M_PI);
-    float dist    = sqrtf(dx * dx + dy * dy);
-
-    VFH_ContinuousFullSweep();
-
-    /* Build VFH+ pipeline from the full 360° data set. */
-    VFH_BuildHistogramFromScan();
-    VFH_SmoothHistogram();
-    VFH_FindValleys();
-
-    /* Select best heading */
-    float candidate = VFH_SelectHeading(bearing);
-    *best_heading = candidate;
-
-    /* Is the path along this heading clear to the goal? */
-    float cand_rad = candidate * ((float)M_PI / 180.0f);
-    float test_x   = current_x_mm + dist * cosf(cand_rad);
-    float test_y   = current_y_mm + dist * sinf(cand_rad);
-    float safe     = CheckPathObstacle(test_x, test_y);
-
-    float goal_bearing_dev = fabsf(NormalizeAngleDeg(candidate - bearing));
-
-    if (safe >= dist - 1.0f && goal_bearing_dev <= 10.0f) {
-        return 1;
-    }
-
-    return 0;
-}
-
-/* ══════════════════════════════════════════════════════════════
- *  NavigateVFH — main navigation loop
- *
- *  Iterates up to 15 times:
- *    1. Check goal tolerance
- *    2. VFH_ScanAndPlan → get best_heading + clear flag
- *    3a. If clear path → GoTo goal directly
- *    3b. If blocked   → GoTo waypoint along best_heading
- *    4. Rescan from new position
- * ══════════════════════════════════════════════════════════════ */
-void NavigateVFH(float goal_x, float goal_y, float goal_theta_deg)
-{
-    vfh_prev_heading = -999.0f;   /* reset hysteresis at start of mission */
-
-    for (uint8_t iteration = 0; iteration < 15; iteration++)
-    {
-        /* ── Goal check ── */
+        /* ── Check goal ── */
         float dx   = goal_x - current_x_mm;
         float dy   = goal_y - current_y_mm;
         float dist = sqrtf(dx * dx + dy * dy);
 
-        if (dist <= PF_GOAL_TOL_MM) {
-            float ft = NormalizeAngleDeg(goal_theta_deg - current_heading_deg);
-            if (fabsf(ft) > 2.0f) Turn_Degrees(ft);
+        if (dist <= PF_GOAL_TOL_MM)
+        {
+#if DEBUG_TRACE
+            printf("[NAV] Goal reached pos=(%.1f,%.1f)\r\n",
+                   current_x_mm, current_y_mm);
+#endif
             return;
         }
 
-        /* ── VFH+ scan and plan ── */
-        float   best_heading = atan2f(dy, dx) * (180.0f / (float)M_PI);
-        uint8_t is_clear     = VFH_ScanAndPlan(goal_x, goal_y, &best_heading);
+        /* ── Full 360 scan every iteration, always fresh ── */
+#if DEBUG_TRACE
+        printf("[NAV] iter=%u pos=(%.1f,%.1f) dist=%.1f — scanning\r\n",
+               (unsigned)iteration, current_x_mm, current_y_mm, dist);
+#endif
+
+        Scan_Clear();
+        Scan_FullSweep(360.0f, 33u);
         HAL_Delay(100);
 
-        /* Re-evaluate distance after the scan turn.
-         * The scan result decides whether we go straight or step to a waypoint. */
+        /* recheck goal after sweep — robot may have drifted close enough */
         dx   = goal_x - current_x_mm;
         dy   = goal_y - current_y_mm;
         dist = sqrtf(dx * dx + dy * dy);
-
-        if (dist <= PF_GOAL_TOL_MM) {
-            float ft = NormalizeAngleDeg(goal_theta_deg - current_heading_deg);
-            if (fabsf(ft) > 2.0f) Turn_Degrees(ft);
+        if (dist <= PF_GOAL_TOL_MM)
+        {
+#if DEBUG_TRACE
+            printf("[NAV] Goal reached pos=(%.1f,%.1f)\r\n",
+                   current_x_mm, current_y_mm);
+#endif
             return;
         }
 
-        if (is_clear)
+        /* ── Compute waypoint from fresh scan ── */
+        float   wp_x  = goal_x;
+        float   wp_y  = goal_y;
+        uint8_t clear = Path_ComputeWaypoint(goal_x, goal_y,
+                                              &wp_x, &wp_y);
+
+#if DEBUG_TRACE
+        printf("[NAV] iter=%u %s\r\n",
+               (unsigned)iteration,
+               clear ? "CLEAR->GOAL" : "BLOCKED->WAYPOINT");
+#endif
+
+        if (clear)
         {
-            GoTo(goal_x, goal_y, goal_theta_deg, GOTO_FINAL_TURN);
+            /*
+             * Path is clear — drive straight to goal.
+             * GoTo handles the turn to goal bearing internally.
+             * If ToF fires mid-drive, GoTo returns early and
+             * the next iteration rescans and replans from scratch.
+             */
+            GoTo(goal_x, goal_y, 0.0f);
             HAL_Delay(200);
 
+            /* check goal — if not reached, loop rescans */
             dx   = goal_x - current_x_mm;
             dy   = goal_y - current_y_mm;
             dist = sqrtf(dx * dx + dy * dy);
+            if (dist <= PF_GOAL_TOL_MM) return;
 
-            if (dist <= PF_GOAL_TOL_MM) {
-                float ft = NormalizeAngleDeg(goal_theta_deg - current_heading_deg);
-                if (fabsf(ft) > 2.0f) Turn_Degrees(ft);
-                return;
-            }
-
-            /* Path changed while driving; scan again from the new pose. */
+            /* GoTo stopped early (ToF) — next iteration rescans */
             continue;
         }
+        else
+        {
+            /*
+             * Obstacle in path — go to side waypoint first.
+             * GoTo handles the turn to waypoint bearing internally.
+             * If ToF fires mid-drive to waypoint, GoTo returns early
+             * and the next iteration rescans and replans from scratch.
+             */
+            GoTo(wp_x, wp_y, 0.0f);
+            HAL_Delay(200);
 
-        /* Blocked: take the farthest safe step along the selected heading, then rescan. */
-        float bh_rad  = best_heading * ((float)M_PI / 180.0f);
-        float test_x  = current_x_mm + dist * cosf(bh_rad);
-        float test_y  = current_y_mm + dist * sinf(bh_rad);
-        float wp_dist  = CheckPathObstacle(test_x, test_y);
+            /* check if ToF stopped us before reaching waypoint */
+            float wp_dx   = wp_x - current_x_mm;
+            float wp_dy   = wp_y - current_y_mm;
+            float wp_dist = sqrtf(wp_dx * wp_dx + wp_dy * wp_dy);
 
-        if (wp_dist > dist) wp_dist = dist;
+#if DEBUG_TRACE
+            printf("[NAV] After waypoint move, dist_to_wp=%.1f "
+                   "pos=(%.1f,%.1f)\r\n",
+                   wp_dist, current_x_mm, current_y_mm);
+#endif
 
-        float wp_x    = current_x_mm + wp_dist * cosf(bh_rad);
-        float wp_y    = current_y_mm + wp_dist * sinf(bh_rad);
+            if (wp_dist <= PF_GOAL_TOL_MM) {
+                current_x_mm = wp_x;
+                current_y_mm = wp_y;
+            }
 
-        GoTo(wp_x, wp_y, current_heading_deg, GOTO_NO_FINAL_TURN);
-        HAL_Delay(200);
+            /*
+             * Whether we reached the waypoint or were stopped early
+             * by ToF, the next step is the same: check goal distance.
+             * If close enough, done. Otherwise the next iteration will
+             * rescan from current position and replan entirely.
+             */
+            dx   = goal_x - current_x_mm;
+            dy   = goal_y - current_y_mm;
+            dist = sqrtf(dx * dx + dy * dy);
+            if (dist <= PF_GOAL_TOL_MM) return;
 
-        /* Loop continues: next iteration scans again from the waypoint pose. */
+            /*
+             * We reached the waypoint successfully (or close enough).
+             * Now drive directly to the goal.
+             * GoTo turns to face goal bearing internally.
+             * If ToF fires, GoTo returns early and the next iteration
+             * rescans and replans the full sequence from scratch.
+             */
+#if DEBUG_TRACE
+            printf("[NAV] Driving from pos=(%.1f,%.1f) "
+                   "direct to goal dist=%.1f\r\n",
+                   current_x_mm, current_y_mm, dist);
+#endif
+
+            GoTo(goal_x, goal_y, 0.0f);
+            HAL_Delay(200);
+
+            /* check goal */
+            dx   = goal_x - current_x_mm;
+            dy   = goal_y - current_y_mm;
+            dist = sqrtf(dx * dx + dy * dy);
+            if (dist <= PF_GOAL_TOL_MM) return;
+
+            /*
+             * GoTo to goal was stopped early by ToF or did not reach.
+             * Next iteration rescans from current position and
+             * recomputes a fresh waypoint — full restart of the
+             * scan -> waypoint -> drive sequence.
+             */
+            continue;
+        }
     }
 
-    /* Max iterations reached — best-effort final heading alignment */
-    float ft = NormalizeAngleDeg(goal_theta_deg - current_heading_deg);
-    if (fabsf(ft) > 2.0f) Turn_Degrees(ft);
+#if DEBUG_TRACE
+    printf("[NAV] max iterations reached, stopping.\r\n");
+#endif
 }
 
 /* USER CODE END 0 */
@@ -1298,6 +1146,18 @@ int main(void)
     LidarInit();
     VL53L0X_SetDeviceAddress(Dev, 0x52);
 
+/* #if DEBUG_TRACE
+    VL53L0X_PerformSingleRangingMeasurement(Dev, &RangingData);
+    tof_last_status = (uint8_t)RangingData.RangeStatus;
+    tof_last_mm     = RangingData.RangeMilliMeter;
+    if (RangingData.RangeStatus == 0) {
+        printf("[LIDAR] init OK start mm=%u\r\n", (unsigned)RangingData.RangeMilliMeter);
+    } else {
+        printf("[LIDAR] init WARN status=%u start_mm=%u\r\n",
+               (unsigned)RangingData.RangeStatus, (unsigned)RangingData.RangeMilliMeter);
+    
+#endif */
+
     HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1);
     HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_2);
     HAL_TIM_Encoder_Start(&htim3, TIM_CHANNEL_ALL);
@@ -1321,8 +1181,8 @@ int main(void)
         HAL_Delay(1000);
     }
 #else
-    /* ── Run VFH+ navigation to goal ── */
-    NavigateVFH(TARGET_GOAL_X_MM, TARGET_GOAL_Y_MM, TARGET_GOAL_HDG_DEG);
+    /* ── Run path navigation to goal ── */
+    NavigatePath(TARGET_GOAL_X_MM, TARGET_GOAL_Y_MM, TARGET_GOAL_HDG_DEG);
 #endif
     /* USER CODE END 2 */
 
