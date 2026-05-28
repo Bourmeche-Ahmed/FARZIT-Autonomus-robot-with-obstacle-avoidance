@@ -17,7 +17,9 @@
 #include "main.h"
 #include "math.h"
 #include <stdlib.h>
+#include <string.h>
 #include <stdio.h>
+
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -153,8 +155,8 @@ volatile GPIO_PinState jack_pin_state = GPIO_PIN_RESET;
 /* ─────────────────────────────────────────────────────────────
  *  GOAL DEFINITION — edit these to change the target pose
  * ───────────────────────────────────────────────────────────── */
-#define TARGET_GOAL_X_MM      500.0f
-#define TARGET_GOAL_Y_MM      300.0f
+#define TARGET_GOAL_X_MM      600.0f
+#define TARGET_GOAL_Y_MM      0.0f
 #define TARGET_GOAL_HDG_DEG   0.0f
 
 /* ─────────────────────────────────────────────────────────────
@@ -168,7 +170,6 @@ TIM_HandleTypeDef  htim1;
 TIM_HandleTypeDef  htim3;
 TIM_HandleTypeDef  htim4;
 USART_HandleTypeDef husart2;
-
 /* USER CODE BEGIN PV */
 VL53L0X_RangingMeasurementData_t RangingData;
 VL53L0X_Dev_t  vl53l0x_c;
@@ -193,6 +194,9 @@ float    scan_angles[SCAN_MAX_POINTS];
 
 volatile float last_turn_exec_deg = 0.0f;
 
+uint8_t rxByte = 0;
+uint8_t rxBuffer[128];
+uint8_t rxIndex = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -378,6 +382,7 @@ static void Scan_Store(uint16_t distance_mm, float heading_deg,
     if (distance_mm >= 20 && distance_mm < 2000) {
     float angle_rad = heading_deg * ((float)M_PI / 180.0f);
     float wx = robot_x + (float)distance_mm * cosf(angle_rad);
+
     float wy = robot_y + (float)distance_mm * sinf(angle_rad);
 #if DEBUG_TRACE
         printf("[SCAN] #%u angle=%.1f dist=%u rx=%.1f ry=%.1f wx=%.1f wy=%.1f\r\n",
@@ -495,7 +500,7 @@ static void Scan_FullSweep(float degrees, uint32_t sample_period_ms)
         if ((now_ms >= next_sample_ms) && ((uint16_t)scan_count < (uint16_t)SCAN_MAX_POINTS)) {
             float sample_heading = NormalizeAngleDeg(start_heading_deg +
                                                      (degrees > 0.0f ? sweep_deg : -sweep_deg));
-            Scan_Store(RangingData.RangeMilliMeter, sample_heading,
+            Scan_Store(ToF_ReadOnce(), sample_heading,
                        sweep_robot_x, sweep_robot_y);
             next_sample_ms = now_ms + sample_period_ms;
         }
@@ -640,7 +645,7 @@ uint8_t Path_ComputeWaypoint(float goal_x, float goal_y, float *wp_x, float *wp_
         return 1;
     }
 
-    float wp_proj = farthest_proj + ROBOT_HALF_WIDTH_MM + CLEARANCE_AFTER_MM;
+    float wp_proj = closest_proj * 0.8f;
 
     float lateral = ROBOT_HALF_WIDTH_MM + OBSTACLE_HALF_WIDTH_MM
                   + SIDE_CLEARANCE_MM + CLEARANCE_AFTER_MM * 0.5f;
@@ -1155,7 +1160,7 @@ int main(void)
     } else {
         printf("[LIDAR] init WARN status=%u start_mm=%u\r\n",
                (unsigned)RangingData.RangeStatus, (unsigned)RangingData.RangeMilliMeter);
-    
+
 #endif */
 
     HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1);
@@ -1181,19 +1186,71 @@ int main(void)
         HAL_Delay(1000);
     }
 #else
-    /* ── Run path navigation to goal ── */
     NavigatePath(TARGET_GOAL_X_MM, TARGET_GOAL_Y_MM, TARGET_GOAL_HDG_DEG);
 #endif
+while(1){}
+
+
     /* USER CODE END 2 */
 
     /* Infinite loop */
     /* USER CODE BEGIN WHILE */
+    /* Boot message */
+    HAL_USART_Transmit(&husart2, (uint8_t*)"STM32_READY\n", 12, 200);
+
     while (1)
     {
-        /* USER CODE END WHILE */
-        /* USER CODE BEGIN 3 */
+        if (__HAL_USART_GET_FLAG(&husart2, USART_FLAG_RXNE))
+        {
+            rxByte = (uint8_t)(husart2.Instance->DR & 0xFF);
+
+            if (rxByte == '\n' || rxIndex >= 127)
+            {
+                rxBuffer[rxIndex] = '\0';
+                rxIndex = 0;
+
+                int sx, sy, sh, tx, ty, th;
+                int parsed = sscanf((char*)rxBuffer,
+                    "START:%d,%d,%d;TARGET:%d,%d,%d",
+                    &sx, &sy, &sh, &tx, &ty, &th);
+
+                if (parsed == 6)
+                {
+                    /* ── Set initial pose from website ── */
+                    current_x_mm        = (float)sx;
+                    current_y_mm        = (float)sy;
+                    current_heading_deg = (float)sh;
+
+                    /* ── Send ACK before moving ── */
+                    char ack[128];
+                    snprintf(ack, sizeof(ack),
+                        "ACK:START=(%d,%d,%d)TARGET=(%d,%d,%d)\n",
+                        sx, sy, sh, tx, ty, th);
+                    HAL_USART_Transmit(&husart2,
+                        (uint8_t*)ack, strlen(ack), 500);
+
+                    /* ── Navigate to target ── */
+                    HAL_USART_Transmit(&husart2,
+                        (uint8_t*)"STATUS:NAVIGATING\n", 18, 200);
+
+                    NavigatePath((float)tx, (float)ty, (float)th);
+
+                    /* ── Done ── */
+                    HAL_USART_Transmit(&husart2,
+                        (uint8_t*)"STATUS:GOAL_REACHED\n", 20, 200);
+                }
+                else
+                {
+                    HAL_USART_Transmit(&husart2,
+                        (uint8_t*)"ERR:BAD_MSG\n", 12, 200);
+                }
+            }
+            else
+            {
+                rxBuffer[rxIndex++] = rxByte;
+            }
+        }
         jack_pin_state = HAL_GPIO_ReadPin(JACK_SIG_GPIO_Port, JACK_SIG_Pin);
-        HAL_Delay(1000);
     }
     /* USER CODE END 3 */
 }
@@ -1212,7 +1269,7 @@ void SystemClock_Config(void)
     RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
     RCC_OscInitStruct.PLL.PLLState        = RCC_PLL_ON;
     RCC_OscInitStruct.PLL.PLLSource       = RCC_PLLSOURCE_HSI_DIV2;
-    RCC_OscInitStruct.PLL.PLLMUL          = RCC_PLL_MUL2;
+    RCC_OscInitStruct.PLL.PLLMUL          = RCC_PLL_MUL16;
     if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK) Error_Handler();
 
     RCC_ClkInitStruct.ClockType      = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK
@@ -1221,7 +1278,7 @@ void SystemClock_Config(void)
     RCC_ClkInitStruct.AHBCLKDivider  = RCC_SYSCLK_DIV1;
     RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV1;
     RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
-    if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_0) != HAL_OK) Error_Handler();
+    if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_2) != HAL_OK) Error_Handler();
 }
 
 static void MX_I2C2_Init(void)
@@ -1248,7 +1305,7 @@ static void MX_TIM1_Init(void)
     htim1.Instance               = TIM1;
     /* 8 MHz / (5 + 1) = 1.333 MHz timer clock; with Period=999 this is ~1.33 kHz PWM.
      * Verify the motor driver's recommended/max PWM frequency before running this change. */
-    htim1.Init.Prescaler         = 5;
+    htim1.Init.Prescaler         = 63;
     htim1.Init.CounterMode       = TIM_COUNTERMODE_UP;
     htim1.Init.Period            = 999;
     htim1.Init.ClockDivision     = TIM_CLOCKDIVISION_DIV1;
@@ -1342,18 +1399,20 @@ static void MX_TIM4_Init(void)
 
 static void MX_USART2_Init(void)
 {
-    husart2.Instance         = USART2;
-    husart2.Init.BaudRate    = 115200;
-    husart2.Init.WordLength  = USART_WORDLENGTH_8B;
-    husart2.Init.StopBits    = USART_STOPBITS_1;
-    husart2.Init.Parity      = USART_PARITY_NONE;
-    husart2.Init.Mode        = USART_MODE_TX_RX;
-    husart2.Init.CLKPolarity = USART_POLARITY_LOW;
-    husart2.Init.CLKPhase    = USART_PHASE_1EDGE;
-    husart2.Init.CLKLastBit  = USART_LASTBIT_DISABLE;
+    husart2.Instance        = USART2;
+    husart2.Init.BaudRate   = 115200;
+    husart2.Init.WordLength = USART_WORDLENGTH_8B;
+    husart2.Init.StopBits   = USART_STOPBITS_1;
+    husart2.Init.Parity     = USART_PARITY_NONE;
+    husart2.Init.Mode       = USART_MODE_TX_RX;
     if (HAL_USART_Init(&husart2) != HAL_OK) Error_Handler();
-}
 
+    /* Force async mode — clear CLKEN, CPOL, CPHA, LBCL bits in CR2
+     * HAL_USART_Init on STM32F1 sets sync clock bits internally,
+     * this clears them so the peripheral behaves as plain async UART */
+    USART2->CR2 &= ~(USART_CR2_CLKEN | USART_CR2_CPOL |
+                     USART_CR2_CPHA  | USART_CR2_LBCL);
+}
 static void MX_GPIO_Init(void)
 {
     GPIO_InitTypeDef GPIO_InitStruct = {0};
@@ -1361,6 +1420,18 @@ static void MX_GPIO_Init(void)
     __HAL_RCC_GPIOA_CLK_ENABLE();
     __HAL_RCC_GPIOB_CLK_ENABLE();
 
+    /* ── USART2 TX = PA2 (AF push-pull), RX = PA3 (input float) ── */
+    GPIO_InitStruct.Pin   = GPIO_PIN_2;         // TX
+    GPIO_InitStruct.Mode  = GPIO_MODE_AF_PP;
+    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
+    HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+
+    GPIO_InitStruct.Pin  = GPIO_PIN_3;          // RX
+    GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+    GPIO_InitStruct.Pull = GPIO_NOPULL;
+    HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+
+    /* ── rest of your existing GPIO init below ── */
     HAL_GPIO_WritePin(GPIOB, MA_Dir2_Pin | MA_Dir1_Pin | MB_Dir1_Pin, GPIO_PIN_RESET);
     HAL_GPIO_WritePin(MB_Dir2_GPIO_Port, MB_Dir2_Pin, GPIO_PIN_RESET);
 
@@ -1376,14 +1447,11 @@ static void MX_GPIO_Init(void)
     GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
     HAL_GPIO_Init(MB_Dir2_GPIO_Port, &GPIO_InitStruct);
 
-    /* USER CODE BEGIN MX_GPIO_Init_2 */
     GPIO_InitStruct.Pin  = JACK_SIG_Pin;
     GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
     GPIO_InitStruct.Pull = GPIO_NOPULL;
     HAL_GPIO_Init(JACK_SIG_GPIO_Port, &GPIO_InitStruct);
-    /* USER CODE END MX_GPIO_Init_2 */
 }
-
 /* USER CODE BEGIN 4 */
 /* USER CODE END 4 */
 
