@@ -25,7 +25,7 @@ Core/Src/waypoint.o: ../Core/Src/waypoint.c ../Core/Inc/waypoint.h \
  ../Drivers/STM32F1xx_HAL_Driver/Inc/stm32f1xx_hal_tim.h \
  ../Drivers/STM32F1xx_HAL_Driver/Inc/stm32f1xx_hal_tim_ex.h \
  ../Drivers/STM32F1xx_HAL_Driver/Inc/stm32f1xx_hal_usart.h \
- ../Core/Inc/odometry.h ../Core/Inc/scan.h
+ ../Core/Inc/odometry.h ../Core/Inc/scan.h ../Core/Inc/telemetry.h
 ../Core/Inc/waypoint.h:
 ../Core/Inc/main.h:
 ../Drivers/STM32F1xx_HAL_Driver/Inc/stm32f1xx_hal.h:
@@ -56,3 +56,4 @@ Core/Src/waypoint.o: ../Core/Src/waypoint.c ../Core/Inc/waypoint.h \
 ../Drivers/STM32F1xx_HAL_Driver/Inc/stm32f1xx_hal_usart.h:
 ../Core/Inc/odometry.h:
 ../Core/Inc/scan.h:
+../Core/Inc/telemetry.h:

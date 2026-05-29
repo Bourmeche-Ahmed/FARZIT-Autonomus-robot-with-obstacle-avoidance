@@ -9,6 +9,8 @@ void Scan_FullSweep(float degrees, uint32_t sample_period_ms);
 
 extern uint16_t scan_distances[];
 extern float    scan_angles[];
+extern float    scan_world_x[];
+extern float    scan_world_y[];
 extern volatile uint16_t scan_count;
 
 #endif /* SCAN_H */

@@ -10,6 +10,8 @@
 
 uint16_t scan_distances[SCAN_MAX_POINTS];
 float    scan_angles[SCAN_MAX_POINTS];
+float    scan_world_x[SCAN_MAX_POINTS];
+float    scan_world_y[SCAN_MAX_POINTS];
 volatile uint16_t scan_count = 0;
 
 void Scan_Clear(void)
@@ -18,6 +20,8 @@ void Scan_Clear(void)
     for (uint16_t i = 0; i < SCAN_MAX_POINTS; i++) {
         scan_distances[i] = 0;
         scan_angles[i]    = 0.0f;
+        scan_world_x[i]   = 0.0f;
+        scan_world_y[i]   = 0.0f;
     }
 }
 
@@ -33,6 +37,8 @@ void Scan_Store(uint16_t distance_mm, float heading_deg,
         float wy = robot_y + (float)distance_mm * sinf(angle_rad);
         scan_distances[scan_count] = distance_mm;
         scan_angles[scan_count]    = heading_deg;
+        scan_world_x[scan_count]   = wx;
+        scan_world_y[scan_count]   = wy;
         scan_count++;
     } else {
     }
@@ -175,14 +181,9 @@ void Scan_FullSweep(float degrees, uint32_t sample_period_ms)
                          "SCAN:n=%u,pts=", (unsigned)scan_count);
                 Telem_Send(hdr);
                 for (uint16_t si = 0; si < (uint16_t)scan_count; si++) {
-                    float a_rad = scan_angles[si] * ((float)M_PI / 180.0f);
-                    float wx    = current_x_mm
-                                + (float)scan_distances[si] * cosf(a_rad);
-                    float wy    = current_y_mm
-                                + (float)scan_distances[si] * sinf(a_rad);
                     char pt[32];
                     snprintf(pt, sizeof(pt),
-                             "%.1f;%.1f", wx, wy);
+                             "%.1f;%.1f", scan_world_x[si], scan_world_y[si]);
                     Telem_Send(pt);
                     if (si < (uint16_t)(scan_count - 1u))
                         Telem_Send("|");

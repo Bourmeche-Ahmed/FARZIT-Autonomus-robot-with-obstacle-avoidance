@@ -1,2 +1,2 @@
-../Core/Src/motion.c:16:6:Turn_Degrees	80	static
-../Core/Src/motion.c:148:6:GoTo	208	static
+../Core/Src/motion.c:69:6:Turn_Degrees	80	static
+../Core/Src/motion.c:201:16:GoTo	208	static

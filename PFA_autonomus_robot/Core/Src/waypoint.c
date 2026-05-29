@@ -1,90 +1,109 @@
 #include "waypoint.h"
 #include "odometry.h"
 #include "scan.h"
-#include "odometry.h"
+#include "telemetry.h"
+
 #include <math.h>
+#include <stdio.h>
 
 uint8_t Path_ComputeWaypoint(float goal_x, float goal_y, float *wp_x, float *wp_y)
 {
-    float dx       = goal_x - current_x_mm;
-    float dy       = goal_y - current_y_mm;
+    float dx = goal_x - current_x_mm;
+    float dy = goal_y - current_y_mm;
     float path_len = sqrtf(dx * dx + dy * dy);
 
     if (path_len <= 1.0f) {
         *wp_x = goal_x;
         *wp_y = goal_y;
-        return 1;
+        return 1u;
     }
 
     float ux = dx / path_len;
     float uy = dy / path_len;
     float px = -uy;
-    float py =  ux;
+    float py = ux;
 
-    float goal_bearing_deg = atan2f(dy, dx) * (180.0f / (float)M_PI);
+    float closest_proj = path_len;
+    float closest_perp = 0.0f;
+    uint8_t found = 0u;
+    uint16_t left_hits = 0u;
+    uint16_t right_hits = 0u;
 
-    float   closest_proj = path_len;
-    float   farthest_proj = 0.0f;
-    uint8_t found        = 0;
-    uint16_t left_hits   = 0;
-    uint16_t right_hits  = 0;
-
-    for (uint16_t i = 0; i < (uint16_t)scan_count; i++) {
-
-        if (scan_distances[i] == 0
-            || (float)scan_distances[i] >= PATH_SAFETY_DIST_MM) {
-            continue;
-        }
-
-        float bearing_diff = NormalizeAngleDeg(scan_angles[i] - goal_bearing_deg);
-        if (fabsf(bearing_diff) > BEARING_FILTER_DEG) continue;
-
-        float angle_rad = scan_angles[i] * ((float)M_PI / 180.0f);
-        float ox = current_x_mm + (float)scan_distances[i] * cosf(angle_rad);
-        float oy = current_y_mm + (float)scan_distances[i] * sinf(angle_rad);
-
-        float rel_x = ox - current_x_mm;
-        float rel_y = oy - current_y_mm;
-
+    for (uint16_t i = 0u; i < (uint16_t)scan_count; i++) {
+        float rel_x = scan_world_x[i] - current_x_mm;
+        float rel_y = scan_world_y[i] - current_y_mm;
         float proj = rel_x * ux + rel_y * uy;
         float perp = rel_x * px + rel_y * py;
 
-        if (proj < PATH_MIN_PROJ_MM) continue;
-        if (fabsf(perp) >= CORRIDOR_HALF_MM) continue;
+        if (proj < PATH_MIN_PROJ_MM) {
+            continue;
+        }
+
+        if (fabsf(perp) > CORRIDOR_HALF_MM) {
+            continue;
+        }
 
         if (!found || proj < closest_proj) {
             closest_proj = proj;
+            closest_perp = perp;
+            found = 1u;
         }
 
-        if (!found || proj > farthest_proj) {
-            farthest_proj = proj;
+        if (perp >= 0.0f) {
+            left_hits++;
+        } else {
+            right_hits++;
         }
-
-        found = 1;
-
-        if (perp >= 0.0f) left_hits++;
-        else              right_hits++;
     }
 
     if (!found) {
         *wp_x = goal_x;
         *wp_y = goal_y;
-        return 1;
+
+        {
+            char dbg[96];
+            snprintf(dbg, sizeof(dbg),
+                     "WPDBG:scan_n=%u,found=0,wp=goal\n",
+                     (unsigned)scan_count);
+            Telem_Send(dbg);
+        }
+
+        return 1u;
     }
 
-    float wp_proj = closest_proj * 0.8f;
+    float wp_proj = closest_proj + CLEARANCE_AFTER_MM;
+    if (wp_proj > path_len) {
+        wp_proj = path_len;
+    }
 
+    /* Keep the waypoint laterally next to the obstacle, but increase the
+     * forward clearance so the robot reaches a point slightly farther along
+     * the path before starting the bypass. */
     float lateral = ROBOT_HALF_WIDTH_MM + OBSTACLE_HALF_WIDTH_MM
-                  + SIDE_CLEARANCE_MM + CLEARANCE_AFTER_MM * 0.5f;
-    float side_sign = (left_hits <= right_hits) ? 1.0f : -1.0f;
+                  + SIDE_CLEARANCE_MM;
+    float side_sign;
+
+    if (left_hits < right_hits) {
+        side_sign = 1.0f;
+    } else if (right_hits < left_hits) {
+        side_sign = -1.0f;
+    } else {
+        /* Tie: move away from the closest obstacle side instead of
+         * defaulting to the left side. */
+        side_sign = (closest_perp >= 0.0f) ? -1.0f : 1.0f;
+    }
 
     *wp_x = current_x_mm + wp_proj * ux + side_sign * lateral * px;
     *wp_y = current_y_mm + wp_proj * uy + side_sign * lateral * py;
 
-    if (*wp_x < 0.0f)    *wp_x = 0.0f;
-    if (*wp_x > 3000.0f) *wp_x = 3000.0f;
-    if (*wp_y < 0.0f)    *wp_y = 0.0f;
-    if (*wp_y > 2000.0f) *wp_y = 2000.0f;
+    {
+        char dbg[128];
+        snprintf(dbg, sizeof(dbg),
+                 "WPDBG:scan_n=%u,left=%u,right=%u,found=1,proj=%.1f,perp=%.1f,wp=%.1f,%.1f\n",
+                 (unsigned)scan_count, (unsigned)left_hits, (unsigned)right_hits,
+                 closest_proj, closest_perp, *wp_x, *wp_y);
+        Telem_Send(dbg);
+    }
 
-    return 0;
+    return 0u;
 }

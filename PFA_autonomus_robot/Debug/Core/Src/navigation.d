@@ -26,7 +26,15 @@ Core/Src/navigation.o: ../Core/Src/navigation.c ../Core/Inc/navigation.h \
  ../Drivers/STM32F1xx_HAL_Driver/Inc/stm32f1xx_hal_tim_ex.h \
  ../Drivers/STM32F1xx_HAL_Driver/Inc/stm32f1xx_hal_usart.h \
  ../Core/Inc/odometry.h ../Core/Inc/scan.h ../Core/Inc/waypoint.h \
- ../Core/Inc/telemetry.h ../Core/Inc/motion.h
+ ../Core/Inc/telemetry.h ../Core/Inc/motion.h ../Core/Inc/tof.h \
+ ../Drivers/VL53L0X/core/inc/vl53l0x_api.h \
+ ../Drivers/VL53L0X/core/inc/vl53l0x_api_strings.h \
+ ../Drivers/VL53L0X/core/inc/vl53l0x_def.h \
+ ../Drivers/VL53L0X/core/inc/vl53l0x_device.h \
+ ../Drivers/VL53L0X/platform/inc/vl53l0x_types.h \
+ ../Drivers/VL53L0X/platform/inc/vl53l0x_platform.h \
+ ../Drivers/VL53L0X/core/inc/vl53l0x_def.h \
+ ../Drivers/VL53L0X/platform/inc/vl53l0x_platform_log.h
 ../Core/Inc/navigation.h:
 ../Core/Inc/main.h:
 ../Drivers/STM32F1xx_HAL_Driver/Inc/stm32f1xx_hal.h:
@@ -60,3 +68,12 @@ Core/Src/navigation.o: ../Core/Src/navigation.c ../Core/Inc/navigation.h \
 ../Core/Inc/waypoint.h:
 ../Core/Inc/telemetry.h:
 ../Core/Inc/motion.h:
+../Core/Inc/tof.h:
+../Drivers/VL53L0X/core/inc/vl53l0x_api.h:
+../Drivers/VL53L0X/core/inc/vl53l0x_api_strings.h:
+../Drivers/VL53L0X/core/inc/vl53l0x_def.h:
+../Drivers/VL53L0X/core/inc/vl53l0x_device.h:
+../Drivers/VL53L0X/platform/inc/vl53l0x_types.h:
+../Drivers/VL53L0X/platform/inc/vl53l0x_platform.h:
+../Drivers/VL53L0X/core/inc/vl53l0x_def.h:
+../Drivers/VL53L0X/platform/inc/vl53l0x_platform_log.h:

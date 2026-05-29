@@ -1,1 +1,2 @@
-../Core/Src/telemetry.c:4:6:Telem_Send	1
+../Core/Src/telemetry.c:20:6:Telem_GetRecent	4
+../Core/Src/telemetry.c:32:6:Telem_Send	3

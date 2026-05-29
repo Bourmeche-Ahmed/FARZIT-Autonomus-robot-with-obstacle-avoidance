@@ -4,15 +4,15 @@
 #include "waypoint.h"
 #include "telemetry.h"
 #include "motion.h"
+#include "tof.h"
 #include <math.h>
 #include <stdio.h>
 
 void NavigatePath(float goal_x, float goal_y, float goal_theta_deg)
 {
-    (void)goal_theta_deg;
-
     NavState_t state    = NAV_STATE_SCAN;
     uint8_t    iteration = 0;
+    uint8_t    perform_full_scan = 0u; /* set after obstacle backoff to trigger 360° scan */
     float      wp_x     = goal_x;
     float      wp_y     = goal_y;
 
@@ -33,14 +33,44 @@ void NavigatePath(float goal_x, float goal_y, float goal_theta_deg)
                     state = NAV_STATE_FAILED;
                     break;
                 }
-                
-                Scan_Clear();
-                Scan_FullSweep(360.0f, 33u);
-                HAL_Delay(100);
+                if (perform_full_scan) {
+                    /* We just backed off from an obstacle: wait a short time
+                     * to allow sensors to stabilise, then do a full 360° scan
+                     * using the updated odometry (Emergency_Backoff already
+                     * updated current_x_mm/current_y_mm). */
+                    HAL_Delay(200);
+                    Scan_Clear();
+                    /* Use a denser sample period during recovery scans so we
+                     * store more obstacle points for waypoint computation. */
+                    Scan_FullSweep(360.0f, 20u);
+                    HAL_Delay(150);
+                    {
+                        char telem[64];
+                        snprintf(telem, sizeof(telem),
+                                 "POSE:x=%.1f,y=%.1f,h=%.1f,state=SCAN\n",
+                                 current_x_mm, current_y_mm, current_heading_deg);
+                        Telem_Send(telem);
+                    }
+                    /* keep perform_full_scan set so COMPUTE_WP can detect
+                     * that a full sweep was performed and apply the fallback
+                     * logic if needed; it will be cleared in the compute
+                     * state after use. */
+                    iteration++;
+                    state = NAV_STATE_COMPUTE_WP;
+                    break;
+                }
+
+                /* Default: align the robot toward the direct bearing to the goal
+                 * and compute waypoint without a full sweep. */
                 {
+                    float bearing_deg = atan2f(dy, dx) * (180.0f / (float)M_PI);
+                    float turn_deg = NormalizeAngleDeg(bearing_deg - current_heading_deg);
+                    Turn_Degrees(turn_deg);
+                    HAL_Delay(200);
+
                     char telem[64];
                     snprintf(telem, sizeof(telem),
-                             "POSE:x=%.1f,y=%.1f,h=%.1f,state=SCAN\n",
+                             "POSE:x=%.1f,y=%.1f,h=%.1f,state=ALIGN_TO_GOAL\n",
                              current_x_mm, current_y_mm, current_heading_deg);
                     Telem_Send(telem);
                 }
@@ -57,9 +87,15 @@ void NavigatePath(float goal_x, float goal_y, float goal_theta_deg)
                 wp_y = goal_y;
                 {
                     uint8_t clear = Path_ComputeWaypoint(goal_x, goal_y, &wp_x, &wp_y);
-                    
+
+                    HAL_Delay(120);
+
                     {
-                        char telem[96];
+                        /* clear the flag now that we are using the scan
+                         * results (fallback logic above consumes it). */
+                        perform_full_scan = 0u;
+
+                        char telem[120];
                         if (clear) {
                             snprintf(telem, sizeof(telem),
                                      "EVENT:type=PATH_CLEAR,gx=%.1f,gy=%.1f\n",
@@ -71,13 +107,36 @@ void NavigatePath(float goal_x, float goal_y, float goal_theta_deg)
                         }
                         Telem_Send(telem);
                     }
-                    state = clear ? NAV_STATE_GOTO_GOAL : NAV_STATE_GOTO_WAYPOINT;
+                    /* Free path goes straight to goal; only blocked paths
+                     * use a waypoint. */
+                    if (clear) {
+                        state = NAV_STATE_GOTO_GOAL;
+                    } else {
+                        state = NAV_STATE_GOTO_WAYPOINT;
+                    }
                 }
                 break;
 
             case NAV_STATE_GOTO_WAYPOINT:
                 
-                GoTo(wp_x, wp_y, 0.0f);
+                {
+                    char dbg[96];
+                    snprintf(dbg, sizeof(dbg), "NAV:CALL_GOTO_WP,wx=%.1f,wy=%.1f\n", wp_x, wp_y);
+                    Telem_Send(dbg);
+                }
+
+                HAL_Delay(100);
+
+                /* Ensure we align to the waypoint heading before driving
+                 * there - skip_align must be 0 so GoTo performs the initial
+                 * turn toward the waypoint. Previously the call used
+                 * skip_align=1 which caused the robot to drive in the
+                 * current heading and miss lateral waypoints. */
+                if (GoTo(wp_x, wp_y, 0.0f, 0u) == MOTION_STATUS_ABORTED_OBSTACLE) {
+                    perform_full_scan = 1u;
+                    state = NAV_STATE_SCAN;
+                    break;
+                }
                 HAL_Delay(200);
                 {
                     char telem[80];
@@ -86,22 +145,27 @@ void NavigatePath(float goal_x, float goal_y, float goal_theta_deg)
                              current_x_mm, current_y_mm, current_heading_deg);
                     Telem_Send(telem);
                 }
-                {
-                    float wp_dx   = wp_x - current_x_mm;
-                    float wp_dy   = wp_y - current_y_mm;
-                    float wp_dist = sqrtf(wp_dx * wp_dx + wp_dy * wp_dy);
-                    
-                    if (wp_dist <= PF_GOAL_TOL_MM) {
-                        current_x_mm = wp_x;
-                        current_y_mm = wp_y;
-                    }
-                }
+
+                /* Update pose to the waypoint after successful transit so
+                 * downstream navigation uses the corrected position. GoTo()
+                 * already updates odometry; here we snap to the target
+                 * waypoint coordinates to avoid accumulated drift. */
+                current_x_mm = wp_x;
+                current_y_mm = wp_y;
+
+                HAL_Delay(100);
                 state = NAV_STATE_GOTO_GOAL;
                 break;
 
             case NAV_STATE_GOTO_GOAL:
                 
-                GoTo(goal_x, goal_y, 0.0f);
+                /* Always align to the goal before driving so the robot's
+                 * heading matches the motion direction. */
+                if (GoTo(goal_x, goal_y, goal_theta_deg, 0u) == MOTION_STATUS_ABORTED_OBSTACLE) {
+                    perform_full_scan = 1u;
+                    state = NAV_STATE_SCAN;
+                    break;
+                }
                 HAL_Delay(200);
                 {
                     char telem[80];

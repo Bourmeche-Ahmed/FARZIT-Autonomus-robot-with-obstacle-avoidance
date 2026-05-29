@@ -13,6 +13,59 @@ float last_pwm_A       = 0.0f;
 float last_pwm_B       = 0.0f;
 volatile float last_turn_exec_deg = 0.0f;
 
+static void Emergency_Backoff(void)
+{
+    int16_t prev_raw_A = (int16_t)__HAL_TIM_GET_COUNTER(&htim3);
+    int16_t prev_raw_B = (int16_t)__HAL_TIM_GET_COUNTER(&htim4);
+
+    encoder_count_A  = 0;
+    encoder_count_B  = 0;
+    filtered_speed_A = 0.0f;
+    filtered_speed_B = 0.0f;
+    last_pwm_A       = 0.0f;
+    last_pwm_B       = 0.0f;
+
+    /* Reverse both motors to create a little clearance before rescanning. */
+    HAL_GPIO_WritePin(MA_Dir1_GPIO_Port, MA_Dir1_Pin, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(MA_Dir2_GPIO_Port, MA_Dir2_Pin, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(MB_Dir1_GPIO_Port, MB_Dir1_Pin, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(MB_Dir2_GPIO_Port, MB_Dir2_Pin, GPIO_PIN_RESET);
+
+    __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, PWM_MIN_MOVE);
+    __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, PWM_MIN_MOVE);
+
+    uint32_t start_ms = HAL_GetTick();
+    float backoff_mm = 0.0f;
+
+    while (backoff_mm < APPROACH_BACK_MM && (HAL_GetTick() - start_ms) < 500u)
+    {
+        Encoder_Update(&htim3, &prev_raw_A, &encoder_count_A);
+        Encoder_Update(&htim4, &prev_raw_B, &encoder_count_B);
+
+        float enc_A = fabsf(CalibrateEncoderCount(encoder_count_A, ENCODER_A_SIGN, ENCODER_A_SCALE));
+        float enc_B = fabsf(CalibrateEncoderCount(encoder_count_B, ENCODER_B_SIGN, ENCODER_B_SCALE));
+        backoff_mm = ((enc_A + enc_B) / 2.0f) * MM_PER_TICK;
+
+        HAL_Delay(10);
+    }
+
+    __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 0);
+    __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 0);
+
+    float hr = current_heading_deg * ((float)M_PI / 180.0f);
+    current_x_mm -= backoff_mm * cosf(hr);
+    current_y_mm -= backoff_mm * sinf(hr);
+
+    /* Restore forward direction for the next motion segment. */
+    HAL_GPIO_WritePin(MA_Dir1_GPIO_Port, MA_Dir1_Pin, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(MA_Dir2_GPIO_Port, MA_Dir2_Pin, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(MB_Dir1_GPIO_Port, MB_Dir1_Pin, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(MB_Dir2_GPIO_Port, MB_Dir2_Pin, GPIO_PIN_SET);
+
+    /* Small settle delay to allow motors and ToF sensor to stabilise */
+    HAL_Delay(100);
+}
+
 void Turn_Degrees(float degrees)
 {
     if (degrees == 0.0f) return;
@@ -145,17 +198,23 @@ void Turn_Degrees(float degrees)
     HAL_GPIO_WritePin(MB_Dir2_GPIO_Port, MB_Dir2_Pin, GPIO_PIN_SET);
 }
 
-void GoTo(float target_x, float target_y, float target_theta_deg)
+MotionStatus_t GoTo(float target_x, float target_y, float target_theta_deg, uint8_t skip_align)
 {
     float dx       = target_x - current_x_mm;
     float dy       = target_y - current_y_mm;
     float distance = sqrtf(dx * dx + dy * dy);
-    if (distance < 1.0f) return;
+    if (distance < 1.0f) {
+        current_x_mm = target_x;
+        current_y_mm = target_y;
+        return MOTION_STATUS_REACHED;
+    }
 
     /* Step 1: align heading toward target */
     float bearing_deg    = atan2f(dy, dx) * (180.0f / (float)M_PI);
     float first_turn_deg = NormalizeAngleDeg(bearing_deg - current_heading_deg);
-    Turn_Degrees(first_turn_deg);
+    if (!skip_align && fabsf(first_turn_deg) >= BEARING_FILTER_DEG) {
+        Turn_Degrees(first_turn_deg);
+    }
     HAL_Delay(200);
 
     /* Step 2: reset drive state */
@@ -240,7 +299,8 @@ void GoTo(float target_x, float target_y, float target_theta_deg)
             float hr_s    = current_heading_deg * ((float)M_PI / 180.0f);
             current_x_mm += dist_s * cosf(hr_s);
             current_y_mm += dist_s * sinf(hr_s);
-            return;                        /* early return — let caller rescan */
+            Emergency_Backoff();
+            return MOTION_STATUS_ABORTED_OBSTACLE; /* early return — let caller rescan */
         }
 
         Encoder_Update(&htim3, &prev_raw_A, &encoder_count_A);
@@ -337,13 +397,11 @@ void GoTo(float target_x, float target_y, float target_theta_deg)
     current_x_mm  += act_dist * cosf(h_rad);
     current_y_mm  += act_dist * sinf(h_rad);
 
-    /* Snap to target if within tight tolerance — eliminates residual drift */
-    float snap_dx   = target_x - current_x_mm;
-    float snap_dy   = target_y - current_y_mm;
-    float snap_dist = sqrtf(snap_dx * snap_dx + snap_dy * snap_dy);
-    if (snap_dist < 15.0f) {
-        current_x_mm = target_x;
-        current_y_mm = target_y;
-    }
+    /* Snap to the commanded target on successful completion so pose drift
+     * does not accumulate across many obstacle detours. */
+    current_x_mm = target_x;
+    current_y_mm = target_y;
+
+    return MOTION_STATUS_REACHED;
 
 }

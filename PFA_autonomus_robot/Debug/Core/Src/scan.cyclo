@@ -1,3 +1,3 @@
-../Core/Src/scan.c:15:6:Scan_Clear	2
-../Core/Src/scan.c:24:6:Scan_Store	3
-../Core/Src/scan.c:41:6:Scan_FullSweep	21
+../Core/Src/scan.c:17:6:Scan_Clear	2
+../Core/Src/scan.c:28:6:Scan_Store	3
+../Core/Src/scan.c:47:6:Scan_FullSweep	21

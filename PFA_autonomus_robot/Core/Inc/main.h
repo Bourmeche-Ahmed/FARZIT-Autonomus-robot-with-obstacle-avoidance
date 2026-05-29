@@ -127,7 +127,7 @@ void Error_Handler(void);
 #define SPEED_BALANCE_MAX    80.0f
 
 /* TURNING CALIBRATION */
-#define WHEELBASE_MM         77.7f
+#define WHEELBASE_MM         77.5f
 #define TURN_TOLERANCE_DEG   0.1f
 #define TURN_SPEED_SCALE     0.40f
 #define TURN_SLEW_STEP       (PWM_SLEW_STEP * 0.175f)
@@ -146,15 +146,15 @@ void Error_Handler(void);
 #define INIT_THETA_DEG       0.0f
 
 /* SCAN STORAGE */
-#define SCAN_MAX_POINTS      500
+#define SCAN_MAX_POINTS      100
 
 /* PATH CORRIDOR PARAMETERS */
-#define ROBOT_HALF_WIDTH_MM     50.0f
-#define OBSTACLE_HALF_WIDTH_MM  50.0f
-#define CORRIDOR_HALF_MM        120.0f
-#define SIDE_CLEARANCE_MM       100.0f
-#define CLEARANCE_AFTER_MM    40.0f
-#define APPROACH_BACK_MM        80.0f
+#define ROBOT_HALF_WIDTH_MM     40.0f
+#define OBSTACLE_HALF_WIDTH_MM  40.0f
+#define CORRIDOR_HALF_MM        80.0f
+#define SIDE_CLEARANCE_MM       150.0f
+#define CLEARANCE_AFTER_MM       200.0f
+#define APPROACH_BACK_MM        100.0f
 #define PATH_SAFETY_DIST_MM    500.0f
 #define PATH_MIN_PROJ_MM      30.0f
 
@@ -164,7 +164,7 @@ void Error_Handler(void);
 #define OBSTACLE_DETECT_MM    200.0f
 
 /* GOAL DEFINITION */
-#define TARGET_GOAL_X_MM      600.0f
+#define TARGET_GOAL_X_MM      1500.0f
 #define TARGET_GOAL_Y_MM      0.0f
 #define TARGET_GOAL_HDG_DEG   0.0f
 
