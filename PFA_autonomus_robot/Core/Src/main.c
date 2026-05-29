@@ -70,7 +70,6 @@ volatile GPIO_PinState jack_pin_state = GPIO_PIN_RESET;
  *  CONTROL LOOP TIMING
  * ───────────────────────────────────────────────────────────── */
 #define LOOP_MS              10
-#define DT                   (LOOP_MS / 1000.0f)
 
 #define PWM_SLEW_STEP        5.0f
 #define DECEL_ZONE_MM        150.0f
@@ -110,6 +109,11 @@ volatile GPIO_PinState jack_pin_state = GPIO_PIN_RESET;
 #define TURN_SLEW_STEP       (PWM_SLEW_STEP * 0.175f)
 #define PWM_MIN_MOVE_TURN    150.0f
 #define TOF_DEBOUNCE_MS      25u
+
+/* ─────────────────────────────────────────────────────────────
+ *  TIMING DERIVED — do not edit
+ * ───────────────────────────────────────────────────────────── */
+#define DT                   (LOOP_MS / 1000.0f)
 
 
 /* ─────────────────────────────────────────────────────────────
@@ -237,6 +241,7 @@ static void     Scan_Store(uint16_t distance_mm,
                            float robot_x, float robot_y);
 static void     Scan_FullSweep(float degrees,
                                uint32_t sample_period_ms);
+void Telem_Send(const char *msg);
 /* USER CODE END PFP */
 
 /* USER CODE BEGIN 0 */
@@ -447,8 +452,6 @@ static void Scan_FullSweep(float degrees, uint32_t sample_period_ms)
     float sweep_robot_x = current_x_mm;
     float sweep_robot_y = current_y_mm;
     float prev_sweep_deg = 0.0f;
-    uint32_t loop_last_tick = HAL_GetTick();
-    float    real_dt        = DT;
 
     /* Capture the starting direction before motion begins. */
     Scan_Store(ToF_ReadOnce(), start_heading_deg,
@@ -459,6 +462,9 @@ static void Scan_FullSweep(float degrees, uint32_t sample_period_ms)
     __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, PWM_MIN_MOVE_TURN + 100);
     HAL_Delay(120);
 
+    uint32_t loop_last_tick = HAL_GetTick();
+    float    real_dt        = DT;
+
     while (1)
     {
         uint32_t loop_now   = HAL_GetTick();
@@ -467,8 +473,6 @@ static void Scan_FullSweep(float degrees, uint32_t sample_period_ms)
         if (elapsed_ms < 5u)  elapsed_ms = 5u;
         if (elapsed_ms > 50u) elapsed_ms = 50u;
         real_dt = (float)elapsed_ms / 1000.0f;
-
-        uint32_t now_ms = HAL_GetTick();
 
         Encoder_Update(&htim3, &prev_raw_A, &encoder_count_A);
         Encoder_Update(&htim4, &prev_raw_B, &encoder_count_B);
@@ -507,12 +511,12 @@ static void Scan_FullSweep(float degrees, uint32_t sample_period_ms)
             (void)arc_each_mm;
         }
 
-        if ((now_ms >= next_sample_ms) && ((uint16_t)scan_count < (uint16_t)SCAN_MAX_POINTS)) {
+        if ((loop_now >= next_sample_ms) && ((uint16_t)scan_count < (uint16_t)SCAN_MAX_POINTS)) {
             float sample_heading = NormalizeAngleDeg(start_heading_deg +
                                                      (degrees > 0.0f ? sweep_deg : -sweep_deg));
             Scan_Store(ToF_ReadOnce(), sample_heading,
                        sweep_robot_x, sweep_robot_y);
-            next_sample_ms = now_ms + sample_period_ms;
+            next_sample_ms = loop_now + sample_period_ms;
         }
 
         if (avg_ticks >= arc_ticks
@@ -531,6 +535,29 @@ static void Scan_FullSweep(float degrees, uint32_t sample_period_ms)
             }
             current_x_mm = sweep_robot_x;
             current_y_mm = sweep_robot_y;
+
+            /* ── Telemetry: full scan batch ── */
+            {
+                char hdr[48];
+                snprintf(hdr, sizeof(hdr),
+                         "SCAN:n=%u,pts=", (unsigned)scan_count);
+                Telem_Send(hdr);
+                for (uint16_t si = 0; si < (uint16_t)scan_count; si++) {
+                    float a_rad = scan_angles[si] * ((float)M_PI / 180.0f);
+                    float wx    = current_x_mm
+                                + (float)scan_distances[si] * cosf(a_rad);
+                    float wy    = current_y_mm
+                                + (float)scan_distances[si] * sinf(a_rad);
+                    char pt[32];
+                    snprintf(pt, sizeof(pt),
+                             "%.1f;%.1f", wx, wy);
+                    Telem_Send(pt);
+                    if (si < (uint16_t)(scan_count - 1u))
+                        Telem_Send("|");
+                }
+                Telem_Send("\n");
+            }
+
             break;
         }
 
@@ -585,6 +612,14 @@ static void Scan_FullSweep(float degrees, uint32_t sample_period_ms)
     HAL_GPIO_WritePin(MA_Dir2_GPIO_Port, MA_Dir2_Pin, GPIO_PIN_RESET);
     HAL_GPIO_WritePin(MB_Dir1_GPIO_Port, MB_Dir1_Pin, GPIO_PIN_RESET);
     HAL_GPIO_WritePin(MB_Dir2_GPIO_Port, MB_Dir2_Pin, GPIO_PIN_SET);
+}
+
+void Telem_Send(const char *msg)
+{
+    HAL_USART_Transmit(&husart2,
+                       (uint8_t *)msg,
+                       (uint16_t)strlen(msg),
+                       50);
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -725,13 +760,14 @@ void Turn_Degrees(float degrees)
     int16_t prev_raw_A   = (int16_t)__HAL_TIM_GET_COUNTER(&htim3);
     int16_t prev_raw_B   = (int16_t)__HAL_TIM_GET_COUNTER(&htim4);
     float   last_count_A = 0.0f, last_count_B = 0.0f;
-    uint32_t loop_last_tick = HAL_GetTick();
-    float    real_dt        = DT;
 
     /* Kick-start pulse */
     __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, PWM_MIN_MOVE_TURN + 100);
     __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, PWM_MIN_MOVE_TURN + 100);
     HAL_Delay(120);
+
+    uint32_t loop_last_tick = HAL_GetTick();
+    float    real_dt        = DT;
 
     while (1)
     {
@@ -822,7 +858,7 @@ void Turn_Degrees(float degrees)
 /* ══════════════════════════════════════════════════════════════
  *  GoTo — MOVE TO ABSOLUTE MAP POSE
  *
- *  Inline ToF emergency stop with 3-reading debounce.
+ *  Inline ToF emergency stop with time-based debounce (TOF_DEBOUNCE_MS).
  *  Updates current_x_mm / current_y_mm from encoder odometry.
  * ══════════════════════════════════════════════════════════════ */
 void GoTo(float target_x, float target_y, float target_theta_deg)
@@ -857,11 +893,12 @@ void GoTo(float target_x, float target_y, float target_theta_deg)
     int16_t prev_raw_A   = (int16_t)__HAL_TIM_GET_COUNTER(&htim3);
     int16_t prev_raw_B   = (int16_t)__HAL_TIM_GET_COUNTER(&htim4);
     float   last_count_A = 0.0f, last_count_B = 0.0f;
-    uint32_t loop_last_tick = HAL_GetTick();
-    float    real_dt        = DT;
 
     uint32_t tof_obstacle_since  = 0u;
     uint8_t  tof_obstacle_active = 0u;
+
+    uint32_t loop_last_tick = HAL_GetTick();
+    float    real_dt        = DT;
 
     /* Step 3: drive straight */
     while (1)
@@ -912,6 +949,16 @@ void GoTo(float target_x, float target_y, float target_theta_deg)
             __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 0);
             __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 0);
 
+            /* ── Telemetry: obstacle stop event ── */
+            {
+                char telem[80];
+                snprintf(telem, sizeof(telem),
+                         "EVENT:type=OBSTACLE_STOP,x=%.1f,y=%.1f,dist=%u\n",
+                         current_x_mm, current_y_mm,
+                         (unsigned)tof_distance_mm);
+                Telem_Send(telem);
+            }
+
             /* Update odometry from actual travel */
             float enc_A_s = CalibrateEncoderCount(encoder_count_A, ENCODER_A_SIGN, ENCODER_A_SCALE);
             float enc_B_s = CalibrateEncoderCount(encoder_count_B, ENCODER_B_SIGN, ENCODER_B_SCALE);
@@ -930,6 +977,19 @@ void GoTo(float target_x, float target_y, float target_theta_deg)
         float avg_t    = (enc_A + enc_B) / 2.0f;
         float dist_mm  = avg_t * MM_PER_TICK;
         float remaining = distance - dist_mm;
+
+        /* ── Telemetry: live pose ── */
+        {
+            char telem[96];
+            float live_x = current_x_mm
+                         + dist_mm * cosf(current_heading_deg * ((float)M_PI / 180.0f));
+            float live_y = current_y_mm
+                         + dist_mm * sinf(current_heading_deg * ((float)M_PI / 180.0f));
+            snprintf(telem, sizeof(telem),
+                     "POSE:x=%.1f,y=%.1f,h=%.1f,state=GOTO_GOAL\n",
+                     live_x, live_y, current_heading_deg);
+            Telem_Send(telem);
+        }
 
         /* Overshoot protection */
         if (dist_mm > distance) {
@@ -1017,154 +1077,175 @@ void GoTo(float target_x, float target_y, float target_theta_deg)
 /* ══════════════════════════════════════════════════════════════
  *  NavigatePath
  * ══════════════════════════════════════════════════════════════ */
+typedef enum {
+    NAV_STATE_SCAN,
+    NAV_STATE_COMPUTE_WP,
+    NAV_STATE_GOTO_WAYPOINT,
+    NAV_STATE_GOTO_GOAL,
+    NAV_STATE_GOAL_REACHED,
+    NAV_STATE_FAILED
+} NavState_t;
+
 void NavigatePath(float goal_x, float goal_y, float goal_theta_deg)
 {
-    (void)goal_theta_deg;   /* final heading not used */
+    (void)goal_theta_deg;
 
-    for (uint8_t iteration = 0; iteration < 20; iteration++)
+    NavState_t state    = NAV_STATE_SCAN;
+    uint8_t    iteration = 0;
+    float      wp_x     = goal_x;
+    float      wp_y     = goal_y;
+
+    while (state != NAV_STATE_GOAL_REACHED && state != NAV_STATE_FAILED)
     {
-        /* ── Check goal ── */
         float dx   = goal_x - current_x_mm;
         float dy   = goal_y - current_y_mm;
         float dist = sqrtf(dx * dx + dy * dy);
 
-        if (dist <= PF_GOAL_TOL_MM)
+        switch (state)
         {
+            case NAV_STATE_SCAN:
+                if (dist <= PF_GOAL_TOL_MM) {
+                    state = NAV_STATE_GOAL_REACHED;
+                    break;
+                }
+                if (iteration >= 20) {
+                    state = NAV_STATE_FAILED;
+                    break;
+                }
 #if DEBUG_TRACE
-            printf("[NAV] Goal reached pos=(%.1f,%.1f)\r\n",
-                   current_x_mm, current_y_mm);
+                printf("[NAV] SCAN iter=%u pos=(%.1f,%.1f) dist=%.1f\r\n",
+                       (unsigned)iteration, current_x_mm, current_y_mm, dist);
 #endif
-            return;
-        }
+                Scan_Clear();
+                Scan_FullSweep(360.0f, 33u);
+                HAL_Delay(100);
+                {
+                    char telem[64];
+                    snprintf(telem, sizeof(telem),
+                             "POSE:x=%.1f,y=%.1f,h=%.1f,state=SCAN\n",
+                             current_x_mm, current_y_mm, current_heading_deg);
+                    Telem_Send(telem);
+                }
+                iteration++;
+                state = NAV_STATE_COMPUTE_WP;
+                break;
 
-        /* ── Full 360 scan every iteration, always fresh ── */
+            case NAV_STATE_COMPUTE_WP:
+                if (dist <= PF_GOAL_TOL_MM) {
+                    state = NAV_STATE_GOAL_REACHED;
+                    break;
+                }
+                wp_x = goal_x;
+                wp_y = goal_y;
+                {
+                    uint8_t clear = Path_ComputeWaypoint(goal_x, goal_y, &wp_x, &wp_y);
 #if DEBUG_TRACE
-        printf("[NAV] iter=%u pos=(%.1f,%.1f) dist=%.1f — scanning\r\n",
-               (unsigned)iteration, current_x_mm, current_y_mm, dist);
+                    printf("[NAV] COMPUTE_WP iter=%u %s\r\n",
+                           (unsigned)iteration,
+                           clear ? "CLEAR->GOAL" : "BLOCKED->WAYPOINT");
 #endif
+                    {
+                        char telem[96];
+                        if (clear) {
+                            snprintf(telem, sizeof(telem),
+                                     "EVENT:type=PATH_CLEAR,gx=%.1f,gy=%.1f\n",
+                                     goal_x, goal_y);
+                        } else {
+                            snprintf(telem, sizeof(telem),
+                                     "EVENT:type=WP_COMPUTED,wx=%.1f,wy=%.1f\n",
+                                     wp_x, wp_y);
+                        }
+                        Telem_Send(telem);
+                    }
+                    state = clear ? NAV_STATE_GOTO_GOAL : NAV_STATE_GOTO_WAYPOINT;
+                }
+                break;
 
-        Scan_Clear();
-        Scan_FullSweep(360.0f, 33u);
-        HAL_Delay(100);
-
-        /* recheck goal after sweep — robot may have drifted close enough */
-        dx   = goal_x - current_x_mm;
-        dy   = goal_y - current_y_mm;
-        dist = sqrtf(dx * dx + dy * dy);
-        if (dist <= PF_GOAL_TOL_MM)
-        {
+            case NAV_STATE_GOTO_WAYPOINT:
 #if DEBUG_TRACE
-            printf("[NAV] Goal reached pos=(%.1f,%.1f)\r\n",
-                   current_x_mm, current_y_mm);
+                printf("[NAV] GOTO_WAYPOINT wp=(%.1f,%.1f)\r\n", wp_x, wp_y);
 #endif
-            return;
-        }
-
-        /* ── Compute waypoint from fresh scan ── */
-        float   wp_x  = goal_x;
-        float   wp_y  = goal_y;
-        uint8_t clear = Path_ComputeWaypoint(goal_x, goal_y,
-                                              &wp_x, &wp_y);
-
+                GoTo(wp_x, wp_y, 0.0f);
+                HAL_Delay(200);
+                {
+                    char telem[80];
+                    snprintf(telem, sizeof(telem),
+                             "POSE:x=%.1f,y=%.1f,h=%.1f,state=GOTO_WAYPOINT\n",
+                             current_x_mm, current_y_mm, current_heading_deg);
+                    Telem_Send(telem);
+                }
+                {
+                    float wp_dx   = wp_x - current_x_mm;
+                    float wp_dy   = wp_y - current_y_mm;
+                    float wp_dist = sqrtf(wp_dx * wp_dx + wp_dy * wp_dy);
 #if DEBUG_TRACE
-        printf("[NAV] iter=%u %s\r\n",
-               (unsigned)iteration,
-               clear ? "CLEAR->GOAL" : "BLOCKED->WAYPOINT");
+                    printf("[NAV] After GOTO_WAYPOINT dist_to_wp=%.1f pos=(%.1f,%.1f)\r\n",
+                           wp_dist, current_x_mm, current_y_mm);
 #endif
+                    if (wp_dist <= PF_GOAL_TOL_MM) {
+                        current_x_mm = wp_x;
+                        current_y_mm = wp_y;
+                    }
+                }
+                state = NAV_STATE_GOTO_GOAL;
+                break;
 
-        if (clear)
-        {
-            /*
-             * Path is clear — drive straight to goal.
-             * GoTo handles the turn to goal bearing internally.
-             * If ToF fires mid-drive, GoTo returns early and
-             * the next iteration rescans and replans from scratch.
-             */
-            GoTo(goal_x, goal_y, 0.0f);
-            HAL_Delay(200);
-
-            /* check goal — if not reached, loop rescans */
-            dx   = goal_x - current_x_mm;
-            dy   = goal_y - current_y_mm;
-            dist = sqrtf(dx * dx + dy * dy);
-            if (dist <= PF_GOAL_TOL_MM) return;
-
-            /* GoTo stopped early (ToF) — next iteration rescans */
-            continue;
-        }
-        else
-        {
-            /*
-             * Obstacle in path — go to side waypoint first.
-             * GoTo handles the turn to waypoint bearing internally.
-             * If ToF fires mid-drive to waypoint, GoTo returns early
-             * and the next iteration rescans and replans from scratch.
-             */
-            GoTo(wp_x, wp_y, 0.0f);
-            HAL_Delay(200);
-
-            /* check if ToF stopped us before reaching waypoint */
-            float wp_dx   = wp_x - current_x_mm;
-            float wp_dy   = wp_y - current_y_mm;
-            float wp_dist = sqrtf(wp_dx * wp_dx + wp_dy * wp_dy);
-
+            case NAV_STATE_GOTO_GOAL:
 #if DEBUG_TRACE
-            printf("[NAV] After waypoint move, dist_to_wp=%.1f "
-                   "pos=(%.1f,%.1f)\r\n",
-                   wp_dist, current_x_mm, current_y_mm);
+                printf("[NAV] GOTO_GOAL goal=(%.1f,%.1f) pos=(%.1f,%.1f)\r\n",
+                       goal_x, goal_y, current_x_mm, current_y_mm);
 #endif
+                GoTo(goal_x, goal_y, 0.0f);
+                HAL_Delay(200);
+                {
+                    char telem[80];
+                    snprintf(telem, sizeof(telem),
+                             "POSE:x=%.1f,y=%.1f,h=%.1f,state=GOTO_GOAL\n",
+                             current_x_mm, current_y_mm, current_heading_deg);
+                    Telem_Send(telem);
+                }
+                {
+                    float gdx   = goal_x - current_x_mm;
+                    float gdy   = goal_y - current_y_mm;
+                    float gdist = sqrtf(gdx * gdx + gdy * gdy);
+                    if (gdist <= PF_GOAL_TOL_MM) {
+                        state = NAV_STATE_GOAL_REACHED;
+                    } else {
+                        state = NAV_STATE_SCAN;
+                    }
+                }
+                break;
 
-            if (wp_dist <= PF_GOAL_TOL_MM) {
-                current_x_mm = wp_x;
-                current_y_mm = wp_y;
-            }
-
-            /*
-             * Whether we reached the waypoint or were stopped early
-             * by ToF, the next step is the same: check goal distance.
-             * If close enough, done. Otherwise the next iteration will
-             * rescan from current position and replan entirely.
-             */
-            dx   = goal_x - current_x_mm;
-            dy   = goal_y - current_y_mm;
-            dist = sqrtf(dx * dx + dy * dy);
-            if (dist <= PF_GOAL_TOL_MM) return;
-
-            /*
-             * We reached the waypoint successfully (or close enough).
-             * Now drive directly to the goal.
-             * GoTo turns to face goal bearing internally.
-             * If ToF fires, GoTo returns early and the next iteration
-             * rescans and replans the full sequence from scratch.
-             */
-#if DEBUG_TRACE
-            printf("[NAV] Driving from pos=(%.1f,%.1f) "
-                   "direct to goal dist=%.1f\r\n",
-                   current_x_mm, current_y_mm, dist);
-#endif
-
-            GoTo(goal_x, goal_y, 0.0f);
-            HAL_Delay(200);
-
-            /* check goal */
-            dx   = goal_x - current_x_mm;
-            dy   = goal_y - current_y_mm;
-            dist = sqrtf(dx * dx + dy * dy);
-            if (dist <= PF_GOAL_TOL_MM) return;
-
-            /*
-             * GoTo to goal was stopped early by ToF or did not reach.
-             * Next iteration rescans from current position and
-             * recomputes a fresh waypoint — full restart of the
-             * scan -> waypoint -> drive sequence.
-             */
-            continue;
+            default:
+                state = NAV_STATE_FAILED;
+                break;
         }
     }
 
+    if (state == NAV_STATE_GOAL_REACHED) {
 #if DEBUG_TRACE
-    printf("[NAV] max iterations reached, stopping.\r\n");
+        printf("[NAV] GOAL_REACHED pos=(%.1f,%.1f)\r\n",
+               current_x_mm, current_y_mm);
 #endif
+        {
+            char telem[80];
+            snprintf(telem, sizeof(telem),
+                     "EVENT:type=GOAL_REACHED,x=%.1f,y=%.1f\n",
+                     current_x_mm, current_y_mm);
+            Telem_Send(telem);
+        }
+    } else {
+#if DEBUG_TRACE
+        printf("[NAV] FAILED after %u iterations\r\n", (unsigned)iteration);
+#endif
+        {
+            char telem[80];
+            snprintf(telem, sizeof(telem),
+                     "EVENT:type=NAV_FAILED,iter=%u\n",
+                     (unsigned)iteration);
+            Telem_Send(telem);
+        }
+    }
 }
 
 /* USER CODE END 0 */
@@ -1243,65 +1324,6 @@ while(1){}
 
     /* USER CODE END 2 */
 
-    /* Infinite loop */
-    /* USER CODE BEGIN WHILE */
-    /* Boot message */
-    HAL_USART_Transmit(&husart2, (uint8_t*)"STM32_READY\n", 12, 200);
-
-    while (1)
-    {
-        if (__HAL_USART_GET_FLAG(&husart2, USART_FLAG_RXNE))
-        {
-            rxByte = (uint8_t)(husart2.Instance->DR & 0xFF);
-
-            if (rxByte == '\n' || rxIndex >= 127)
-            {
-                rxBuffer[rxIndex] = '\0';
-                rxIndex = 0;
-
-                int sx, sy, sh, tx, ty, th;
-                int parsed = sscanf((char*)rxBuffer,
-                    "START:%d,%d,%d;TARGET:%d,%d,%d",
-                    &sx, &sy, &sh, &tx, &ty, &th);
-
-                if (parsed == 6)
-                {
-                    /* ── Set initial pose from website ── */
-                    current_x_mm        = (float)sx;
-                    current_y_mm        = (float)sy;
-                    current_heading_deg = (float)sh;
-
-                    /* ── Send ACK before moving ── */
-                    char ack[128];
-                    snprintf(ack, sizeof(ack),
-                        "ACK:START=(%d,%d,%d)TARGET=(%d,%d,%d)\n",
-                        sx, sy, sh, tx, ty, th);
-                    HAL_USART_Transmit(&husart2,
-                        (uint8_t*)ack, strlen(ack), 500);
-
-                    /* ── Navigate to target ── */
-                    HAL_USART_Transmit(&husart2,
-                        (uint8_t*)"STATUS:NAVIGATING\n", 18, 200);
-
-                    NavigatePath((float)tx, (float)ty, (float)th);
-
-                    /* ── Done ── */
-                    HAL_USART_Transmit(&husart2,
-                        (uint8_t*)"STATUS:GOAL_REACHED\n", 20, 200);
-                }
-                else
-                {
-                    HAL_USART_Transmit(&husart2,
-                        (uint8_t*)"ERR:BAD_MSG\n", 12, 200);
-                }
-            }
-            else
-            {
-                rxBuffer[rxIndex++] = rxByte;
-            }
-        }
-        jack_pin_state = HAL_GPIO_ReadPin(JACK_SIG_GPIO_Port, JACK_SIG_Pin);
-    }
     /* USER CODE END 3 */
 }
 
@@ -1314,21 +1336,22 @@ void SystemClock_Config(void)
     RCC_OscInitTypeDef RCC_OscInitStruct = {0};
     RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
 
-    RCC_OscInitStruct.OscillatorType      = RCC_OSCILLATORTYPE_HSI;
-    RCC_OscInitStruct.HSIState            = RCC_HSI_ON;
-    RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+    RCC_OscInitStruct.OscillatorType      = RCC_OSCILLATORTYPE_HSE;
+    RCC_OscInitStruct.HSEState            = RCC_HSE_ON;
+    RCC_OscInitStruct.HSEPredivValue      = RCC_HSE_PREDIV_DIV1;
     RCC_OscInitStruct.PLL.PLLState        = RCC_PLL_ON;
-    RCC_OscInitStruct.PLL.PLLSource       = RCC_PLLSOURCE_HSI_DIV2;
-    RCC_OscInitStruct.PLL.PLLMUL          = RCC_PLL_MUL16;
+    RCC_OscInitStruct.PLL.PLLSource       = RCC_PLLSOURCE_HSE;
+    RCC_OscInitStruct.PLL.PLLMUL          = RCC_PLL_MUL9;
     if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK) Error_Handler();
 
-    RCC_ClkInitStruct.ClockType      = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK
+    RCC_ClkInitStruct.ClockType      = RCC_CLOCKTYPE_HCLK  | RCC_CLOCKTYPE_SYSCLK
                                      | RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2;
     RCC_ClkInitStruct.SYSCLKSource   = RCC_SYSCLKSOURCE_PLLCLK;
     RCC_ClkInitStruct.AHBCLKDivider  = RCC_SYSCLK_DIV1;
-    RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV1;
+    RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV2;
     RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
-    if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_2) != HAL_OK) Error_Handler();
+    if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_2) != HAL_OK)
+        Error_Handler();
 }
 
 static void MX_I2C2_Init(void)
@@ -1353,9 +1376,8 @@ static void MX_TIM1_Init(void)
     TIM_BreakDeadTimeConfigTypeDef sBreakDeadTimeConfig = {0};
 
     htim1.Instance               = TIM1;
-    /* 8 MHz / (5 + 1) = 1.333 MHz timer clock; with Period=999 this is ~1.33 kHz PWM.
-     * Verify the motor driver's recommended/max PWM frequency before running this change. */
-    htim1.Init.Prescaler         = 63;
+    /* HSE 72 MHz / (71 + 1) = 1 MHz timer clock; with Period=999 this gives 1 kHz PWM. */
+    htim1.Init.Prescaler         = 71;
     htim1.Init.CounterMode       = TIM_COUNTERMODE_UP;
     htim1.Init.Period            = 999;
     htim1.Init.ClockDivision     = TIM_CLOCKDIVISION_DIV1;
@@ -1463,6 +1485,7 @@ static void MX_USART2_Init(void)
     USART2->CR2 &= ~(USART_CR2_CLKEN | USART_CR2_CPOL |
                      USART_CR2_CPHA  | USART_CR2_LBCL);
 }
+
 static void MX_GPIO_Init(void)
 {
     GPIO_InitTypeDef GPIO_InitStruct = {0};
