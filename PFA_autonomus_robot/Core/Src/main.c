@@ -109,6 +109,7 @@ volatile GPIO_PinState jack_pin_state = GPIO_PIN_RESET;
 #define TURN_SPEED_SCALE     0.40f
 #define TURN_SLEW_STEP       (PWM_SLEW_STEP * 0.175f)
 #define PWM_MIN_MOVE_TURN    150.0f
+#define TOF_DEBOUNCE_MS      25u
 
 
 /* ─────────────────────────────────────────────────────────────
@@ -446,6 +447,8 @@ static void Scan_FullSweep(float degrees, uint32_t sample_period_ms)
     float sweep_robot_x = current_x_mm;
     float sweep_robot_y = current_y_mm;
     float prev_sweep_deg = 0.0f;
+    uint32_t loop_last_tick = HAL_GetTick();
+    float    real_dt        = DT;
 
     /* Capture the starting direction before motion begins. */
     Scan_Store(ToF_ReadOnce(), start_heading_deg,
@@ -458,6 +461,13 @@ static void Scan_FullSweep(float degrees, uint32_t sample_period_ms)
 
     while (1)
     {
+        uint32_t loop_now   = HAL_GetTick();
+        uint32_t elapsed_ms = loop_now - loop_last_tick;
+        loop_last_tick      = loop_now;
+        if (elapsed_ms < 5u)  elapsed_ms = 5u;
+        if (elapsed_ms > 50u) elapsed_ms = 50u;
+        real_dt = (float)elapsed_ms / 1000.0f;
+
         uint32_t now_ms = HAL_GetTick();
 
         Encoder_Update(&htim3, &prev_raw_A, &encoder_count_A);
@@ -529,19 +539,19 @@ static void Scan_FullSweep(float degrees, uint32_t sample_period_ms)
         last_count_A  = ticks_A;
         last_count_B  = ticks_B;
 
-        filtered_speed_A = 0.3f * filtered_speed_A + 0.7f * (fabsf(delta_A) / DT);
-        filtered_speed_B = 0.3f * filtered_speed_B + 0.7f * (fabsf(delta_B) / DT);
+        filtered_speed_A = 0.3f * filtered_speed_A + 0.7f * (fabsf(delta_A) / real_dt);
+        filtered_speed_B = 0.3f * filtered_speed_B + 0.7f * (fabsf(delta_B) / real_dt);
 
-        float speed_setpoint = PID_Update(&pid_dist, arc_ticks, avg_ticks, DT) * TURN_SPEED_SCALE;
+        float speed_setpoint = PID_Update(&pid_dist, arc_ticks, avg_ticks, real_dt) * TURN_SPEED_SCALE;
 
         float balance_error = filtered_speed_A - filtered_speed_B;
         float balance_corr  = ClampFloat(SPEED_BALANCE_KP * fabsf(balance_error),
                                          0.0f, SPEED_BALANCE_MAX);
 
         float pwm_A = speed_setpoint * FF_GAIN
-                    + PID_Update(&pid_speed_A, speed_setpoint, filtered_speed_A, DT);
+                    + PID_Update(&pid_speed_A, speed_setpoint, filtered_speed_A, real_dt);
         float pwm_B = speed_setpoint * FF_GAIN
-                    + PID_Update(&pid_speed_B, speed_setpoint, filtered_speed_B, DT);
+                    + PID_Update(&pid_speed_B, speed_setpoint, filtered_speed_B, real_dt);
 
         if (balance_error > 0.0f)      pwm_B += balance_corr;
         else if (balance_error < 0.0f) pwm_A += balance_corr;
@@ -561,7 +571,13 @@ static void Scan_FullSweep(float degrees, uint32_t sample_period_ms)
         __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, (uint32_t)pwm_A);
         __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, (uint32_t)pwm_B);
 
-        HAL_Delay(LOOP_MS);
+        {
+            uint32_t now = HAL_GetTick();
+            uint32_t next_deadline = loop_last_tick + LOOP_MS;
+            if (now < next_deadline) {
+                HAL_Delay(next_deadline - now);
+            }
+        }
     }
 
     /* Restore forward direction for the navigation phase. */
@@ -709,6 +725,8 @@ void Turn_Degrees(float degrees)
     int16_t prev_raw_A   = (int16_t)__HAL_TIM_GET_COUNTER(&htim3);
     int16_t prev_raw_B   = (int16_t)__HAL_TIM_GET_COUNTER(&htim4);
     float   last_count_A = 0.0f, last_count_B = 0.0f;
+    uint32_t loop_last_tick = HAL_GetTick();
+    float    real_dt        = DT;
 
     /* Kick-start pulse */
     __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, PWM_MIN_MOVE_TURN + 100);
@@ -717,6 +735,13 @@ void Turn_Degrees(float degrees)
 
     while (1)
     {
+        uint32_t loop_now   = HAL_GetTick();
+        uint32_t elapsed_ms = loop_now - loop_last_tick;
+        loop_last_tick      = loop_now;
+        if (elapsed_ms < 5u)  elapsed_ms = 5u;
+        if (elapsed_ms > 50u) elapsed_ms = 50u;
+        real_dt = (float)elapsed_ms / 1000.0f;
+
         Encoder_Update(&htim3, &prev_raw_A, &encoder_count_A);
         Encoder_Update(&htim4, &prev_raw_B, &encoder_count_B);
 
@@ -746,19 +771,19 @@ void Turn_Degrees(float degrees)
         last_count_A  = ticks_A;
         last_count_B  = ticks_B;
 
-        filtered_speed_A = 0.3f * filtered_speed_A + 0.7f * (fabsf(delta_A) / DT);
-        filtered_speed_B = 0.3f * filtered_speed_B + 0.7f * (fabsf(delta_B) / DT);
+        filtered_speed_A = 0.3f * filtered_speed_A + 0.7f * (fabsf(delta_A) / real_dt);
+        filtered_speed_B = 0.3f * filtered_speed_B + 0.7f * (fabsf(delta_B) / real_dt);
 
-        float speed_setpoint = PID_Update(&pid_dist, arc_ticks, avg_ticks, DT) * TURN_SPEED_SCALE;
+        float speed_setpoint = PID_Update(&pid_dist, arc_ticks, avg_ticks, real_dt) * TURN_SPEED_SCALE;
 
         float balance_error = filtered_speed_A - filtered_speed_B;
         float balance_corr  = ClampFloat(SPEED_BALANCE_KP * fabsf(balance_error),
                                          0.0f, SPEED_BALANCE_MAX);
 
         float pwm_A = speed_setpoint * FF_GAIN
-                    + PID_Update(&pid_speed_A, speed_setpoint, filtered_speed_A, DT);
+                    + PID_Update(&pid_speed_A, speed_setpoint, filtered_speed_A, real_dt);
         float pwm_B = speed_setpoint * FF_GAIN
-                    + PID_Update(&pid_speed_B, speed_setpoint, filtered_speed_B, DT);
+                    + PID_Update(&pid_speed_B, speed_setpoint, filtered_speed_B, real_dt);
 
         if (balance_error > 0.0f)      pwm_B += balance_corr;
         else if (balance_error < 0.0f) pwm_A += balance_corr;
@@ -778,7 +803,13 @@ void Turn_Degrees(float degrees)
         __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, (uint32_t)pwm_A);
         __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, (uint32_t)pwm_B);
 
-        HAL_Delay(LOOP_MS);
+        {
+            uint32_t now = HAL_GetTick();
+            uint32_t next_deadline = loop_last_tick + LOOP_MS;
+            if (now < next_deadline) {
+                HAL_Delay(next_deadline - now);
+            }
+        }
     }
 
     /* Restore forward direction */
@@ -826,12 +857,22 @@ void GoTo(float target_x, float target_y, float target_theta_deg)
     int16_t prev_raw_A   = (int16_t)__HAL_TIM_GET_COUNTER(&htim3);
     int16_t prev_raw_B   = (int16_t)__HAL_TIM_GET_COUNTER(&htim4);
     float   last_count_A = 0.0f, last_count_B = 0.0f;
+    uint32_t loop_last_tick = HAL_GetTick();
+    float    real_dt        = DT;
 
-    uint8_t tof_debounce = 0;
+    uint32_t tof_obstacle_since  = 0u;
+    uint8_t  tof_obstacle_active = 0u;
 
     /* Step 3: drive straight */
     while (1)
     {
+        uint32_t loop_now   = HAL_GetTick();
+        uint32_t elapsed_ms = loop_now - loop_last_tick;
+        loop_last_tick      = loop_now;
+        if (elapsed_ms < 5u)  elapsed_ms = 5u;
+        if (elapsed_ms > 50u) elapsed_ms = 50u;
+        real_dt = (float)elapsed_ms / 1000.0f;
+
         /* ── Inline ToF emergency stop (3-reading debounce) ── */
         Dev->I2cDevAddr = 0x52;
         VL53L0X_PerformSingleRangingMeasurement(Dev, &RangingData);
@@ -844,9 +885,12 @@ void GoTo(float target_x, float target_y, float target_theta_deg)
         if (RangingData.RangeStatus == 0) {
             tof_distance_mm = RangingData.RangeMilliMeter;
             if (tof_distance_mm > 20 && tof_distance_mm < OBSTACLE_DETECT_MM) {
-                tof_debounce++;
+                if (!tof_obstacle_active) {
+                    tof_obstacle_active = 1u;
+                    tof_obstacle_since  = HAL_GetTick();
+                }
             } else {
-                tof_debounce = 0;
+                tof_obstacle_active = 0u;
             }
 #if DEBUG_TRACE
             printf("[GOTO] tof mm=%u status=0\r\n", (unsigned)tof_distance_mm);
@@ -856,12 +900,12 @@ void GoTo(float target_x, float target_y, float target_theta_deg)
             printf("[GOTO] tof INVALID status=%u mm=%u\r\n",
                    (unsigned)RangingData.RangeStatus, (unsigned)RangingData.RangeMilliMeter);
 #endif
-            tof_debounce = 0;
+            tof_obstacle_active = 0u;
         }
 
-        if (tof_debounce >= 2)
+        if (tof_obstacle_active && (HAL_GetTick() - tof_obstacle_since) >= TOF_DEBOUNCE_MS)
         {
-            tof_debounce = 0;
+            tof_obstacle_active = 0u;
 #if DEBUG_TRACE
             printf("[GOTO] obstacle stop at %u mm\r\n", (unsigned)tof_distance_mm);
 #endif
@@ -905,19 +949,19 @@ void GoTo(float target_x, float target_y, float target_theta_deg)
         last_count_A  = enc_A;
         last_count_B  = enc_B;
 
-        filtered_speed_A = 0.3f * filtered_speed_A + 0.7f * (delta_A / DT);
-        filtered_speed_B = 0.3f * filtered_speed_B + 0.7f * (delta_B / DT);
+        filtered_speed_A = 0.3f * filtered_speed_A + 0.7f * (delta_A / real_dt);
+        filtered_speed_B = 0.3f * filtered_speed_B + 0.7f * (delta_B / real_dt);
 
-        float speed_sp = PID_Update(&pid_dist, distance, dist_mm, DT);
+        float speed_sp = PID_Update(&pid_dist, distance, dist_mm, real_dt);
 
         float balance_error = filtered_speed_A - filtered_speed_B;
         float balance_corr  = ClampFloat(SPEED_BALANCE_KP * fabsf(balance_error),
                                          0.0f, SPEED_BALANCE_MAX);
 
         float pwm_A = speed_sp * FF_GAIN
-                    + PID_Update(&pid_speed_A, speed_sp, filtered_speed_A, DT);
+                    + PID_Update(&pid_speed_A, speed_sp, filtered_speed_A, real_dt);
         float pwm_B = speed_sp * FF_GAIN
-                    + PID_Update(&pid_speed_B, speed_sp, filtered_speed_B, DT);
+                    + PID_Update(&pid_speed_B, speed_sp, filtered_speed_B, real_dt);
 
         if (balance_error > 0.0f)      pwm_B += balance_corr;
         else if (balance_error < 0.0f) pwm_A += balance_corr;
@@ -942,7 +986,13 @@ void GoTo(float target_x, float target_y, float target_theta_deg)
         __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, (uint32_t)pwm_A);
         __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, (uint32_t)pwm_B);
 
-        HAL_Delay(LOOP_MS);
+        {
+            uint32_t now = HAL_GetTick();
+            uint32_t next_deadline = loop_last_tick + LOOP_MS;
+            if (now < next_deadline) {
+                HAL_Delay(next_deadline - now);
+            }
+        }
     }
 
     /* Update odometry from actual encoder travel */
