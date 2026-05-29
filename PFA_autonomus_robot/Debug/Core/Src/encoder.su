@@ -1,0 +1,2 @@
+../Core/Src/encoder.c:6:6:Encoder_Update	4	static
+../Core/Src/encoder.c:16:7:CalibrateEncoderCount	16	static

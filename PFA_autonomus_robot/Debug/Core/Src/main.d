@@ -25,6 +25,7 @@ Core/Src/main.o: ../Core/Src/main.c ../Core/Inc/main.h \
  ../Drivers/STM32F1xx_HAL_Driver/Inc/stm32f1xx_hal_tim.h \
  ../Drivers/STM32F1xx_HAL_Driver/Inc/stm32f1xx_hal_tim_ex.h \
  ../Drivers/STM32F1xx_HAL_Driver/Inc/stm32f1xx_hal_usart.h \
+ ../Core/Inc/tof.h ../Core/Inc/main.h \
  ../Drivers/VL53L0X/core/inc/vl53l0x_api.h \
  ../Drivers/VL53L0X/core/inc/vl53l0x_api_strings.h \
  ../Drivers/VL53L0X/core/inc/vl53l0x_def.h \
@@ -32,7 +33,8 @@ Core/Src/main.o: ../Core/Src/main.c ../Core/Inc/main.h \
  ../Drivers/VL53L0X/platform/inc/vl53l0x_types.h \
  ../Drivers/VL53L0X/platform/inc/vl53l0x_platform.h \
  ../Drivers/VL53L0X/core/inc/vl53l0x_def.h \
- ../Drivers/VL53L0X/platform/inc/vl53l0x_platform_log.h
+ ../Drivers/VL53L0X/platform/inc/vl53l0x_platform_log.h \
+ ../Core/Inc/navigation.h ../Core/Inc/motion.h ../Core/Inc/odometry.h
 ../Core/Inc/main.h:
 ../Drivers/STM32F1xx_HAL_Driver/Inc/stm32f1xx_hal.h:
 ../Core/Inc/stm32f1xx_hal_conf.h:
@@ -60,6 +62,8 @@ Core/Src/main.o: ../Core/Src/main.c ../Core/Inc/main.h \
 ../Drivers/STM32F1xx_HAL_Driver/Inc/stm32f1xx_hal_tim.h:
 ../Drivers/STM32F1xx_HAL_Driver/Inc/stm32f1xx_hal_tim_ex.h:
 ../Drivers/STM32F1xx_HAL_Driver/Inc/stm32f1xx_hal_usart.h:
+../Core/Inc/tof.h:
+../Core/Inc/main.h:
 ../Drivers/VL53L0X/core/inc/vl53l0x_api.h:
 ../Drivers/VL53L0X/core/inc/vl53l0x_api_strings.h:
 ../Drivers/VL53L0X/core/inc/vl53l0x_def.h:
@@ -68,3 +72,6 @@ Core/Src/main.o: ../Core/Src/main.c ../Core/Inc/main.h \
 ../Drivers/VL53L0X/platform/inc/vl53l0x_platform.h:
 ../Drivers/VL53L0X/core/inc/vl53l0x_def.h:
 ../Drivers/VL53L0X/platform/inc/vl53l0x_platform_log.h:
+../Core/Inc/navigation.h:
+../Core/Inc/motion.h:
+../Core/Inc/odometry.h:

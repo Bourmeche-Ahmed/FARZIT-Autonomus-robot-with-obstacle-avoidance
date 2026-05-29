@@ -4,6 +4,7 @@
 #include "tof.h"
 #include "pid.h"
 #include "telemetry.h"
+#include "motion.h"
 #include <math.h>
 #include <stdio.h>
 

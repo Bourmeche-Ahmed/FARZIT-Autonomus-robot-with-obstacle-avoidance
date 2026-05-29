@@ -1,0 +1,2 @@
+../Core/Src/tof.c:11:6:LidarInit	16	static
+../Core/Src/tof.c:34:10:ToF_ReadOnce	8	static
