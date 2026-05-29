@@ -124,7 +124,6 @@ volatile GPIO_PinState jack_pin_state = GPIO_PIN_RESET;
 /* ─────────────────────────────────────────────────────────────
  *  DEBUG TRACE
  * ───────────────────────────────────────────────────────────── */
-#define DEBUG_TRACE 1
 
 /* ─────────────────────────────────────────────────────────────
  *  ABSOLUTE MAP INITIAL POSE
@@ -390,19 +389,10 @@ static void Scan_Store(uint16_t distance_mm, float heading_deg,
     float wx = robot_x + (float)distance_mm * cosf(angle_rad);
 
     float wy = robot_y + (float)distance_mm * sinf(angle_rad);
-#if DEBUG_TRACE
-        printf("[SCAN] #%u angle=%.1f dist=%u rx=%.1f ry=%.1f wx=%.1f wy=%.1f\r\n",
-           (unsigned)scan_count, heading_deg, (unsigned)distance_mm,
-           robot_x, robot_y, wx, wy);
-#endif
         scan_distances[scan_count] = distance_mm;
         scan_angles[scan_count]    = heading_deg;
         scan_count++;
     } else {
-#if DEBUG_TRACE
-        printf("[SCAN] #%u angle=%.1f deg dist=INVALID(%u)\r\n",
-               (unsigned)scan_count, heading_deg, (unsigned)distance_mm);
-#endif
     }
 }
 
@@ -690,9 +680,6 @@ uint8_t Path_ComputeWaypoint(float goal_x, float goal_y, float *wp_x, float *wp_
     if (!found) {
         *wp_x = goal_x;
         *wp_y = goal_y;
-#if DEBUG_TRACE
-        printf("[WP] CLEAR to goal (%.1f mm)\r\n", path_len);
-#endif
         return 1;
     }
 
@@ -710,12 +697,7 @@ uint8_t Path_ComputeWaypoint(float goal_x, float goal_y, float *wp_x, float *wp_
     if (*wp_y < 0.0f)    *wp_y = 0.0f;
     if (*wp_y > 2000.0f) *wp_y = 2000.0f;
 
-#if DEBUG_TRACE
-        printf("[WP] BLOCKED closest=%.1f farthest=%.1f wp_proj=%.1f lateral=%.1f side=%s wp=(%.1f,%.1f)\r\n",
-            closest_proj, farthest_proj, wp_proj, lateral,
-           (side_sign > 0.0f) ? "LEFT" : "RIGHT",
-           *wp_x, *wp_y);
-#endif
+        
 
     return 0;
 }
@@ -929,23 +911,13 @@ void GoTo(float target_x, float target_y, float target_theta_deg)
             } else {
                 tof_obstacle_active = 0u;
             }
-#if DEBUG_TRACE
-            printf("[GOTO] tof mm=%u status=0\r\n", (unsigned)tof_distance_mm);
-#endif
         } else {
-#if DEBUG_TRACE
-            printf("[GOTO] tof INVALID status=%u mm=%u\r\n",
-                   (unsigned)RangingData.RangeStatus, (unsigned)RangingData.RangeMilliMeter);
-#endif
             tof_obstacle_active = 0u;
         }
 
         if (tof_obstacle_active && (HAL_GetTick() - tof_obstacle_since) >= TOF_DEBOUNCE_MS)
         {
             tof_obstacle_active = 0u;
-#if DEBUG_TRACE
-            printf("[GOTO] obstacle stop at %u mm\r\n", (unsigned)tof_distance_mm);
-#endif
             __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 0);
             __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 0);
 
@@ -1112,10 +1084,7 @@ void NavigatePath(float goal_x, float goal_y, float goal_theta_deg)
                     state = NAV_STATE_FAILED;
                     break;
                 }
-#if DEBUG_TRACE
-                printf("[NAV] SCAN iter=%u pos=(%.1f,%.1f) dist=%.1f\r\n",
-                       (unsigned)iteration, current_x_mm, current_y_mm, dist);
-#endif
+                
                 Scan_Clear();
                 Scan_FullSweep(360.0f, 33u);
                 HAL_Delay(100);
@@ -1139,11 +1108,7 @@ void NavigatePath(float goal_x, float goal_y, float goal_theta_deg)
                 wp_y = goal_y;
                 {
                     uint8_t clear = Path_ComputeWaypoint(goal_x, goal_y, &wp_x, &wp_y);
-#if DEBUG_TRACE
-                    printf("[NAV] COMPUTE_WP iter=%u %s\r\n",
-                           (unsigned)iteration,
-                           clear ? "CLEAR->GOAL" : "BLOCKED->WAYPOINT");
-#endif
+                    
                     {
                         char telem[96];
                         if (clear) {
@@ -1162,9 +1127,7 @@ void NavigatePath(float goal_x, float goal_y, float goal_theta_deg)
                 break;
 
             case NAV_STATE_GOTO_WAYPOINT:
-#if DEBUG_TRACE
-                printf("[NAV] GOTO_WAYPOINT wp=(%.1f,%.1f)\r\n", wp_x, wp_y);
-#endif
+                
                 GoTo(wp_x, wp_y, 0.0f);
                 HAL_Delay(200);
                 {
@@ -1178,10 +1141,7 @@ void NavigatePath(float goal_x, float goal_y, float goal_theta_deg)
                     float wp_dx   = wp_x - current_x_mm;
                     float wp_dy   = wp_y - current_y_mm;
                     float wp_dist = sqrtf(wp_dx * wp_dx + wp_dy * wp_dy);
-#if DEBUG_TRACE
-                    printf("[NAV] After GOTO_WAYPOINT dist_to_wp=%.1f pos=(%.1f,%.1f)\r\n",
-                           wp_dist, current_x_mm, current_y_mm);
-#endif
+                    
                     if (wp_dist <= PF_GOAL_TOL_MM) {
                         current_x_mm = wp_x;
                         current_y_mm = wp_y;
@@ -1191,10 +1151,7 @@ void NavigatePath(float goal_x, float goal_y, float goal_theta_deg)
                 break;
 
             case NAV_STATE_GOTO_GOAL:
-#if DEBUG_TRACE
-                printf("[NAV] GOTO_GOAL goal=(%.1f,%.1f) pos=(%.1f,%.1f)\r\n",
-                       goal_x, goal_y, current_x_mm, current_y_mm);
-#endif
+                
                 GoTo(goal_x, goal_y, 0.0f);
                 HAL_Delay(200);
                 {
@@ -1223,10 +1180,7 @@ void NavigatePath(float goal_x, float goal_y, float goal_theta_deg)
     }
 
     if (state == NAV_STATE_GOAL_REACHED) {
-#if DEBUG_TRACE
-        printf("[NAV] GOAL_REACHED pos=(%.1f,%.1f)\r\n",
-               current_x_mm, current_y_mm);
-#endif
+        
         {
             char telem[80];
             snprintf(telem, sizeof(telem),
@@ -1235,9 +1189,7 @@ void NavigatePath(float goal_x, float goal_y, float goal_theta_deg)
             Telem_Send(telem);
         }
     } else {
-#if DEBUG_TRACE
-        printf("[NAV] FAILED after %u iterations\r\n", (unsigned)iteration);
-#endif
+        
         {
             char telem[80];
             snprintf(telem, sizeof(telem),
@@ -1282,17 +1234,7 @@ int main(void)
     LidarInit();
     VL53L0X_SetDeviceAddress(Dev, 0x52);
 
-/* #if DEBUG_TRACE
-    VL53L0X_PerformSingleRangingMeasurement(Dev, &RangingData);
-    tof_last_status = (uint8_t)RangingData.RangeStatus;
-    tof_last_mm     = RangingData.RangeMilliMeter;
-    if (RangingData.RangeStatus == 0) {
-        printf("[LIDAR] init OK start mm=%u\r\n", (unsigned)RangingData.RangeMilliMeter);
-    } else {
-        printf("[LIDAR] init WARN status=%u start_mm=%u\r\n",
-               (unsigned)RangingData.RangeStatus, (unsigned)RangingData.RangeMilliMeter);
 
-#endif */
 
     HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1);
     HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_2);
