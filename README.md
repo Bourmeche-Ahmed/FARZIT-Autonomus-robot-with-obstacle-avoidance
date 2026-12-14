@@ -1,176 +1,179 @@
-# FARZIT - Autonomous Robot with Obstacle Avoidance
+# FARZIT — Autonomous Obstacle-Avoidance Robot
 
-![Language](https://img.shields.io/badge/Language-C-blue)
-![Build Status](https://img.shields.io/badge/Build-Passing-brightgreen)
-![License](https://img.shields.io/badge/License-MIT-green)
+FARZIT is an embedded robotics project focused on autonomous movement and real-time obstacle avoidance. The robot combines a custom-designed electronic control board, an embedded control system, and distance sensing to detect nearby obstacles and adjust its motion without continuous human control.
 
-## 📋 Overview
+The project brings together **embedded C**, **microcontroller-based control**, **electronics/PCB design**, and **mobile robotics**.
 
-FARZIT is an autonomous robot system designed for intelligent obstacle detection and avoidance. Built in C with embedded systems in mind, this project implements sophisticated navigation algorithms to enable autonomous movement in dynamic environments while avoiding collisions.
+<p align="center">
+  <img src="assets/farzit-robot-cad.webp" alt="FARZIT autonomous robot CAD model" width="720" />
+</p>
 
-## ✨ Features
+## Project highlights
 
-- **Autonomous Navigation**: Self-directed movement without external control
-- **Obstacle Detection**: Real-time sensor-based obstacle identification
-- **Dynamic Avoidance**: Intelligent path planning to navigate around obstacles
-- **Efficient Implementation**: Optimized C code for embedded systems
-- **Modular Architecture**: Well-organized codebase for easy maintenance and extension
+- **Autonomous movement:** the robot can move without continuous manual commands.
+- **Obstacle detection:** distance sensing is used to identify obstacles in the robot's path.
+- **Reactive obstacle avoidance:** the control logic adjusts the robot's movement when an obstacle is detected.
+- **Embedded control:** real-time behavior is implemented in C on a microcontroller-based platform.
+- **Custom electronics:** a dedicated PCB brings together the robot's control electronics and module connections.
+- **Modular design:** sensing, decision-making, and motor-control responsibilities are organized into distinct software functions.
 
-## 🏗️ Project Structure
+## System overview
 
+At a high level, FARZIT follows this control cycle:
+
+1. **Sense** — acquire distance measurements from the onboard sensors.
+2. **Evaluate** — compare the measurements with the configured obstacle thresholds.
+3. **Decide** — select the appropriate movement or avoidance response.
+4. **Actuate** — update the motor commands to change the robot's direction or motion.
+5. **Repeat** — continue sensing and control while the robot is operating.
+
+This cycle allows the robot to respond to obstacles as it moves through its environment.
+
+## Hardware and electronics
+
+The project includes a custom robot enclosure and a dedicated controller PCB. The following images show the mechanical concept and the electronics design.
+
+### Robot assembly / CAD
+
+<p align="center">
+  <img src="assets/farzit-robot-cad.webp" alt="CAD model of the FARZIT robot enclosure and wheels" width="720" />
+</p>
+
+### Controller PCB — 3D view
+
+<p align="center">
+  <img src="assets/farzit-controller-pcb-3d.webp" alt="3D view of the FARZIT controller PCB and mounted modules" width="560" />
+</p>
+
+### PCB layout
+
+<p align="center">
+  <img src="assets/farzit-pcb-layout.webp" alt="PCB layout for the FARZIT robot controller" width="500" />
+</p>
+
+> **Hardware note:** The images document the mechanical and PCB design. Add the exact bill of materials, sensor models, motor specifications, battery voltage, and pin mapping here if you want this README to serve as a complete hardware build guide.
+
+## Software
+
+The embedded software is written in **C** and is intended for a microcontroller-based target. Its main responsibilities are:
+
+- initializing the robot's peripherals;
+- acquiring and processing sensor readings;
+- determining whether an obstacle requires an avoidance maneuver;
+- controlling the motors;
+- repeating the navigation loop while the robot is active.
+
+### Main control flow
+
+```text
+        +----------------------+
+        |      Initialize      |
+        +----------+-----------+
+                   |
+                   v
+        +----------------------+
+        |   Read distance      |
+        |      sensors         |
+        +----------+-----------+
+                   |
+                   v
+        +----------------------+
+        | Obstacle detected?   |
+        +------+---------+-----+
+               |         |
+             Yes         No
+               |         |
+               v         v
+     +----------------+  +----------------+
+     | Choose an      |  | Continue       |
+     | avoidance      |  | forward motion |
+     | response       |  |                |
+     +-------+--------+  +--------+-------+
+             |                    |
+             +---------+----------+
+                       |
+                       v
+             +-------------------+
+             | Update motor      |
+             | commands          |
+             +---------+---------+
+                       |
+                       +----> Repeat
 ```
+
+## Repository structure
+
+```text
 FARZIT-Autonomus-robot-with-obstacle-avoidance/
-├── src/                 # Source files
-├── include/             # Header files
-├── Makefile             # Build configuration
-├── README.md            # This file
-└── docs/                # Documentation (optional)
+├── assets/
+│   ├── farzit-robot-cad.webp
+│   ├── farzit-controller-pcb-3d.webp
+│   └── farzit-pcb-layout.webp
+├── src/          # Embedded source files
+├── include/      # Header files
+├── docs/         # Additional documentation (if available)
+├── Makefile      # Build configuration (if applicable)
+└── README.md
 ```
 
-## 🛠️ Hardware Requirements
+The tree above describes the intended documentation layout. Keep only folders and files that actually exist in the repository.
 
-*(Add your specific hardware requirements)*
-- Microcontroller/Processor: [Specify your target]
-- Sensors: [List sensors used for obstacle detection]
-- Motors: [Motor specifications]
-- Power Supply: [Power requirements]
+## Getting started
 
-## 📦 Dependencies
+### Requirements
 
-- GCC compiler (C99 or later)
-- Standard C library
-- Platform-specific libraries (if any)
+The exact toolchain and deployment procedure depend on the microcontroller and project configuration. At minimum, you will need:
 
-## 🚀 Getting Started
+- Git to clone the repository;
+- the compiler/toolchain configured for the target microcontroller;
+- the relevant flashing/debugging tool for your board.
 
-### Prerequisites
+### Clone the repository
 
-Ensure you have the following installed:
-- GCC compiler
-- Make
-- Git
-
-### Installation
-
-1. **Clone the repository**:
 ```bash
 git clone https://github.com/Bourmeche-Ahmed/FARZIT-Autonomus-robot-with-obstacle-avoidance.git
 cd FARZIT-Autonomus-robot-with-obstacle-avoidance
 ```
 
-2. **Build the project**:
-```bash
-make
-```
+### Build and flash
 
-3. **Deploy to your device**:
-```bash
-make install  # (if applicable)
-```
+Follow the build and flashing instructions for the target board and the files in the repository. A generic `make` command is only applicable if the checked-in Makefile contains a working build target; do not assume that `make install` or running `./farzit` is supported on the embedded target.
 
-## 💻 Usage
+## Configuration and tuning
 
-### Basic Operation
+Depending on the hardware and firmware version, the parameters to document here include:
 
-```bash
-./farzit
-```
+- obstacle-detection threshold(s);
+- sensor sampling/update rate;
+- motor speed and turning parameters;
+- avoidance behavior and recovery conditions;
+- battery and low-voltage limits.
 
-### Configuration
+Record the actual values used in your build rather than relying on example defaults.
 
-Edit the configuration file (if available) to adjust:
-- Motor speeds
-- Sensor sensitivity
-- Obstacle avoidance thresholds
-- Navigation parameters
+## Current limitations and future work
 
-## 📖 How It Works
+Possible extensions for future versions include:
 
-### Obstacle Detection
-The robot uses integrated sensors to continuously scan its environment and detect obstacles at various distances.
+- more advanced mapping and localization;
+- improved sensor fusion;
+- more robust navigation in dynamic environments;
+- systematic testing and reporting of detection range and response time;
+- a documented calibration and tuning procedure.
 
-### Avoidance Algorithm
-When an obstacle is detected:
-1. Distance measurement is calculated
-2. Avoidance decision is made based on proximity thresholds
-3. Path correction is executed by adjusting motor control
+## Contributing
 
-### Navigation
-The robot maintains forward movement while executing real-time avoidance maneuvers to reach its destination.
+Suggestions, bug reports, and contributions are welcome. Please open an issue to discuss a significant change before submitting a pull request.
 
-## 🔧 API Reference
+## Author
 
-### Core Functions
+**Ahmed Bourmeche**  
+[GitHub: @Bourmeche-Ahmed](https://github.com/Bourmeche-Ahmed)
 
-*(Add your main functions here)*
-```c
-void robot_init(void);          // Initialize robot
-void robot_run(void);           // Main robot loop
-void obstacle_check(void);      // Check for obstacles
-void avoid_obstacle(void);      // Execute avoidance
-void robot_stop(void);          // Stop the robot
-```
+## License
 
-## 📊 Performance Metrics
-
-- **Obstacle Detection Range**: [Specify range]
-- **Response Time**: [Specify time]
-- **Maximum Speed**: [Specify speed]
-- **Power Consumption**: [Specify consumption]
-
-## 🐛 Known Issues
-
-- [Issue 1]: [Description]
-- [Issue 2]: [Description]
-
-*Report issues on the [Issues](https://github.com/Bourmeche-Ahmed/FARZIT-Autonomus-robot-with-obstacle-avoidance/issues) page.*
-
-## 🚧 Future Enhancements
-
-- [ ] Advanced mapping capabilities
-- [ ] Machine learning-based path optimization
-- [ ] Multi-robot coordination
-- [ ] Web-based control interface
-- [ ] Improved sensor fusion
-
-## 🤝 Contributing
-
-Contributions are welcome! Please follow these steps:
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/YourFeature`)
-3. Commit your changes (`git commit -m 'Add YourFeature'`)
-4. Push to the branch (`git push origin feature/YourFeature`)
-5. Open a Pull Request
-
-Please ensure your code follows the existing style and includes comments for clarity.
-
-## 📚 Documentation
-
-For detailed documentation, refer to:
-- `/docs` - Technical documentation
-- Inline code comments for function descriptions
-
-## 📝 License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## 👨‍💻 Author
-
-**Ahmed Bourmeche**
-- GitHub: [@Bourmeche-Ahmed](https://github.com/Bourmeche-Ahmed)
-
-## 🙏 Acknowledgments
-
-- Thanks to all contributors
-- Inspired by [related projects/sources if any]
-
-## 📞 Support
-
-For issues, questions, or suggestions:
-- Open an issue on [GitHub Issues](https://github.com/Bourmeche-Ahmed/FARZIT-Autonomus-robot-with-obstacle-avoidance/issues)
-- Contact the maintainer directly
+This repository indicates an MIT License. See the [`LICENSE`](LICENSE) file for the complete license text.
 
 ---
 
-**Happy Robotics! 🤖**
+*FARZIT — an embedded robotics project exploring autonomous navigation and obstacle avoidance.*
