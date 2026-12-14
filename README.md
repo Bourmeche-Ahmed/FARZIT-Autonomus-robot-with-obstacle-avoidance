@@ -5,7 +5,7 @@ FARZIT is an embedded robotics project focused on autonomous movement and real-t
 The project brings together **embedded C**, **microcontroller-based control**, **electronics/PCB design**, and **mobile robotics**.
 
 <p align="center">
-  <img src="assets/farzit-robot-cad.webp" alt="FARZIT autonomous robot CAD model" width="720" />
+  <img src="farzit-robot-cad.webp" alt="FARZIT autonomous robot CAD model" width="720" />
 </p>
 
 ## Project highlights
@@ -36,19 +36,19 @@ The project includes a custom robot enclosure and a dedicated controller PCB. Th
 ### Robot assembly / CAD
 
 <p align="center">
-  <img src="assets/farzit-robot-cad.webp" alt="CAD model of the FARZIT robot enclosure and wheels" width="720" />
+  <img src="farzit-robot-cad.webp" alt="CAD model of the FARZIT robot enclosure and wheels" width="720" />
 </p>
 
 ### Controller PCB — 3D view
 
 <p align="center">
-  <img src="assets/farzit-controller-pcb-3d.webp" alt="3D view of the FARZIT controller PCB and mounted modules" width="560" />
+  <img src="farzit-controller-pcb-3d.webp" alt="3D view of the FARZIT controller PCB and mounted modules" width="560" />
 </p>
 
 ### PCB layout
 
 <p align="center">
-  <img src="assets/farzit-pcb-layout.webp" alt="PCB layout for the FARZIT robot controller" width="500" />
+  <img src="farzit-pcb-layout.webp" alt="PCB layout for the FARZIT robot controller" width="500" />
 </p>
 
 > **Hardware note:** The images document the mechanical and PCB design. Add the exact bill of materials, sensor models, motor specifications, battery voltage, and pin mapping here if you want this README to serve as a complete hardware build guide.
